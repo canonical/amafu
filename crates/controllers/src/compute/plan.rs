@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use amafu_domain::kinds::image::Image;
-use amafu_domain::kinds::storage_backend::StorageProviderSpecification;
+use amafu_domain::kinds::storage_backend::NamedProvider;
 use amafu_domain::kinds::vm::{BootSource, MigrationPhase, Vm, VmMigration, VmPhase, VmStatus};
 use amafu_domain::kinds::volume::{ProvisionedVolume, Volume};
 use amafu_domain::{NodeName, Object, ObjectId, ObjectName};
@@ -17,7 +17,7 @@ pub const METADATA_SEED: &str = "ds=nocloud;s=http://169.254.169.254/";
 pub struct ObservedVolume {
     pub name: ObjectName,
     pub volume: Option<Object<Volume>>,
-    pub backend: Option<StorageProviderSpecification>,
+    pub backend: Option<NamedProvider>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -40,7 +40,7 @@ pub struct VmContext {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VolumeAttachment {
     pub provisioned: ProvisionedVolume,
-    pub backend: StorageProviderSpecification,
+    pub backend: NamedProvider,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -495,7 +495,10 @@ mod tests {
         ObservedVolume {
             name: name("data"),
             volume: Some(volume),
-            backend: Some(StorageProviderSpecification::LocalDisk),
+            backend: Some(NamedProvider {
+                backend: name("local"),
+                provider: amafu_domain::kinds::storage_backend::StorageProviderSpecification::LocalDisk,
+            }),
         }
     }
 

@@ -1,6 +1,8 @@
 use std::sync::Arc;
 
-use amafu_domain::kinds::storage_backend::{StorageBackend, StorageBackendPhase, StorageBackendStatus};
+use amafu_domain::kinds::storage_backend::{
+    NamedProvider, StorageBackend, StorageBackendPhase, StorageBackendStatus,
+};
 use amafu_domain::kinds::volume::Volume;
 use amafu_domain::{Change, Object, ObjectReference};
 use amafu_interfaces::objects::{apply, get, list, remove};
@@ -80,7 +82,7 @@ impl Controller for StorageBackendController {
         let Some(object) = &backend else {
             return Ok(StorageBackendObservation { backend, reachability: Ok(()), is_in_use: false });
         };
-        let reachability = match self.storage.provider(&object.specification.provider) {
+        let reachability = match self.storage.provider(&NamedProvider::of(object)) {
             Ok(provider) => provider.check().await.map_err(|error| error.to_string()),
             Err(error) => Err(error.to_string()),
         };

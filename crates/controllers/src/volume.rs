@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use amafu_domain::kinds::image::Image;
-use amafu_domain::kinds::storage_backend::{StorageBackend, StorageProviderSpecification};
+use amafu_domain::kinds::storage_backend::{NamedProvider, StorageBackend, StorageProviderSpecification};
 use amafu_domain::kinds::vm::Vm;
 use amafu_domain::kinds::volume::{ProvisionedVolume, Volume, VolumePhase, VolumeStatus};
 use amafu_domain::{Change, Object, ObjectName, ObjectReference};
@@ -35,8 +35,8 @@ pub struct VolumeObservation {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VolumeAction {
-    Provision { backend: StorageProviderSpecification, request: VolumeRequest, observed_generation: u64 },
-    DeleteBacking { backend: StorageProviderSpecification, provisioned: ProvisionedVolume },
+    Provision { backend: NamedProvider, request: VolumeRequest, observed_generation: u64 },
+    DeleteBacking { backend: NamedProvider, provisioned: ProvisionedVolume },
     Report { observed_generation: u64, status: VolumeStatus },
     Remove,
 }
@@ -75,7 +75,7 @@ fn plan_deletion(volume: &Object<Volume>, observation: &VolumeObservation) -> Ve
     }
     match (&volume.status.provisioned, &observation.backend) {
         (Some(provisioned), Some(backend)) => vec![VolumeAction::DeleteBacking {
-            backend: backend.specification.provider.clone(),
+            backend: NamedProvider::of(backend),
             provisioned: provisioned.clone(),
         }],
         (Some(_), None) => report(
@@ -117,7 +117,7 @@ fn plan_provisioning(volume: &Object<Volume>, observation: &VolumeObservation) -
         },
     };
     vec![VolumeAction::Provision {
-        backend: backend.specification.provider.clone(),
+        backend: NamedProvider::of(backend),
         request: VolumeRequest {
             volume_id: volume.metadata.id,
             size_bytes: volume.specification.size_bytes(),

@@ -1,10 +1,12 @@
 use std::sync::Arc;
 
 use amafu_domain::kinds::image::Image;
-use amafu_domain::kinds::storage_backend::{StorageBackend, StorageProviderSpecification};
+use amafu_domain::kinds::storage_backend::{NamedProvider, StorageBackend, StorageProviderSpecification};
 use amafu_domain::kinds::vm::Vm;
 use amafu_domain::kinds::volume::{ProvisionedVolume, Volume, VolumePhase, VolumeStatus};
-use amafu_domain::{NodeName, Object, ObjectReference};
+use amafu_domain::{NodeName, Object, ObjectName, ObjectReference};
+
+const LOCAL_DISK: &str = "local-disk";
 use amafu_interfaces::objects::{get, list, update_status};
 use amafu_interfaces::{ActionError, CachedImage, Consistency, ImageStore, Storage, Store, VolumeRequest};
 use amafu_reconciler::{Controller, KeyMapping, WatchedKind};
@@ -158,7 +160,11 @@ impl Controller for LocalVolumeController {
     }
 
     async fn apply(&self, key: &ObjectReference, action: LocalVolumeAction) -> Result<(), ActionError> {
-        let provider = self.storage.provider(&StorageProviderSpecification::LocalDisk)?;
+        let local_disk = NamedProvider {
+            backend: ObjectName::new(LOCAL_DISK).unwrap_or_else(|_| unreachable!()),
+            provider: StorageProviderSpecification::LocalDisk,
+        };
+        let provider = self.storage.provider(&local_disk)?;
         let store = self.store.as_ref();
         match action {
             LocalVolumeAction::Create(request) => {

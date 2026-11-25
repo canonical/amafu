@@ -2,7 +2,7 @@ use std::net::SocketAddrV4;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use amafu_domain::kinds::storage_backend::StorageProviderSpecification;
+use amafu_domain::kinds::storage_backend::NamedProvider;
 use amafu_domain::kinds::volume::ProvisionedVolume;
 use amafu_domain::{NodeName, ObjectId};
 use serde::{Deserialize, Serialize};
@@ -88,10 +88,7 @@ pub trait VolumeAttacher: Send + Sync {
 }
 
 pub trait Storage: Send + Sync {
-    fn provider(
-        &self,
-        backend: &StorageProviderSpecification,
-    ) -> Result<Arc<dyn StorageProvider>, ActionError>;
+    fn provider(&self, backend: &NamedProvider) -> Result<Arc<dyn StorageProvider>, ActionError>;
 
     fn attacher(&self, protocol: StorageProtocol) -> Result<Arc<dyn VolumeAttacher>, ActionError>;
 }

@@ -172,6 +172,19 @@ impl StorageProviderSpecification {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NamedProvider {
+    pub backend: ObjectName,
+    pub provider: StorageProviderSpecification,
+}
+
+impl NamedProvider {
+    #[must_use]
+    pub fn of(backend: &crate::object::Object<StorageBackend>) -> Self {
+        Self { backend: backend.metadata.name.clone(), provider: backend.specification.provider.clone() }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StorageBackendSpecification {

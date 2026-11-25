@@ -2,9 +2,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use amafu_domain::kinds::storage_backend::StorageProviderSpecification;
+use amafu_domain::kinds::storage_backend::{NamedProvider, StorageProviderSpecification};
 use amafu_domain::kinds::volume::ProvisionedVolume;
-use amafu_domain::{NodeName, ObjectId};
+use amafu_domain::{NodeName, ObjectId, ObjectName};
 use amafu_interfaces::{
     ActionError, AttachTarget, FencedNode, Storage, StorageProtocol, StorageProvider, VolumeAttacher,
     VolumeRequest,
@@ -267,14 +267,11 @@ impl FakeStorage {
 }
 
 impl Storage for FakeStorage {
-    fn provider(
-        &self,
-        backend: &StorageProviderSpecification,
-    ) -> Result<Arc<dyn StorageProvider>, ActionError> {
+    fn provider(&self, backend: &NamedProvider) -> Result<Arc<dyn StorageProvider>, ActionError> {
         Ok(Arc::new(FakeProvider {
-            key: backend_key(backend, &self.node),
+            key: backend_key(&backend.provider, &self.node),
             node: self.node.clone(),
-            specification: backend.clone(),
+            specification: backend.provider.clone(),
             backends: Arc::clone(&self.backends),
         }))
     }
@@ -300,7 +297,11 @@ mod tests {
             simulated_nvme_tcp(),
             simulated_ceph_rbd(),
         ] {
-            let provider = storage.provider(&specification).unwrap();
+            let named = NamedProvider {
+                backend: ObjectName::new("contract").unwrap(),
+                provider: specification.clone(),
+            };
+            let provider = storage.provider(&named).unwrap();
             let protocol = match specification {
                 StorageProviderSpecification::LocalDisk => StorageProtocol::LocalFile,
                 StorageProviderSpecification::Nfs { .. } => StorageProtocol::Nfs,

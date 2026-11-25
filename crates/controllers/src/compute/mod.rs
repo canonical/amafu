@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use amafu_domain::kinds::image::Image;
-use amafu_domain::kinds::storage_backend::StorageBackend;
+use amafu_domain::kinds::storage_backend::{NamedProvider, StorageBackend};
 use amafu_domain::kinds::vm::{MigrationPhase, Vm, VmMigration, VmPhase, VmStatus};
 use amafu_domain::kinds::volume::Volume;
 use amafu_domain::{Change, NodeName, Object, ObjectId, ObjectReference};
@@ -144,7 +144,7 @@ impl ComputeController {
                     Consistency::Linearizable,
                 )
                 .await?
-                .map(|backend| backend.specification.provider),
+                .map(|backend| NamedProvider::of(&backend)),
                 None => None,
             };
             observed.push(ObservedVolume { name: name.clone(), volume, backend });

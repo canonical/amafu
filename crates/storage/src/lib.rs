@@ -8,5 +8,5 @@ pub mod nvme_tcp;
 pub mod plugins;
 pub mod qcow2;
 
-pub use built_in::BuiltInStorage;
+pub use built_in::{BuiltInStorage, DistributedStorage};
 pub use images::CachedImages;

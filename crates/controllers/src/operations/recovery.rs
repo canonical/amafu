@@ -3,7 +3,7 @@ use std::sync::Arc;
 use amafu_domain::kinds::network_endpoint::NetworkEndpoint;
 use amafu_domain::kinds::node::{Node, NodePhase, NodeStatus};
 use amafu_domain::kinds::node_lease::{LeaseRefusal, NodeLease};
-use amafu_domain::kinds::storage_backend::StorageBackend;
+use amafu_domain::kinds::storage_backend::{NamedProvider, StorageBackend};
 use amafu_domain::kinds::vm::{Vm, VmPhase, VmStatus};
 use amafu_domain::{Change, NodeName, Object, ObjectName, ObjectReference};
 use amafu_interfaces::node_lease::{change_node_lease, lease_reference, node_fence};
@@ -95,7 +95,7 @@ impl RevokeNodeOnStorage {
         list::<StorageBackend>(store, None, Consistency::Linearizable)
             .await?
             .iter()
-            .map(|backend| self.storage.provider(&backend.specification.provider))
+            .map(|backend| self.storage.provider(&NamedProvider::of(backend)))
             .collect()
     }
 }
@@ -175,7 +175,7 @@ impl ReleaseAssignments {
     async fn readmit_on_storage(&self, store: &dyn Store) -> Result<(), ActionError> {
         let fenced = fenced_node(store, &self.node).await?;
         for backend in list::<StorageBackend>(store, None, Consistency::Linearizable).await? {
-            self.storage.provider(&backend.specification.provider)?.readmit_node(&fenced).await?;
+            self.storage.provider(&NamedProvider::of(&backend))?.readmit_node(&fenced).await?;
         }
         Ok(())
     }
