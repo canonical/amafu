@@ -157,6 +157,15 @@ impl InstallDescription {
         Self::parse(&std::fs::read_to_string(path)?)
     }
 
+    #[must_use]
+    pub fn roles_of(&self, machine: &MachineSection) -> BTreeSet<NodeRole> {
+        let mut roles = machine.roles.clone();
+        if machine.is_core() && self.cluster.address.is_some() {
+            roles.insert(NodeRole::Dashboard);
+        }
+        roles
+    }
+
     pub fn core_members(&self) -> impl Iterator<Item = &MachineSection> {
         self.machines.iter().filter(|machine| machine.is_core())
     }
@@ -223,6 +232,22 @@ machines:
         assert_eq!(address.to_string(), "10.20.0.50/24");
         let malformed = DESCRIPTION.replace("  image_keys: []", "  image_keys: []\n  address: 10.20.0.50");
         assert!(InstallDescription::parse(&malformed).is_err());
+    }
+
+    #[test]
+    fn core_members_serve_the_dashboard_when_the_cluster_has_an_address() {
+        let roles = |description: &InstallDescription, hostname: &str| {
+            let machine = description.machines.iter().find(|machine| machine.hostname == hostname).unwrap();
+            description.roles_of(machine)
+        };
+        let without_address = InstallDescription::parse(DESCRIPTION).unwrap();
+        assert!(!roles(&without_address, "amafu-0").contains(&NodeRole::Dashboard));
+        let with_address = InstallDescription::parse(
+            &DESCRIPTION.replace("  image_keys: []", "  image_keys: []\n  address: 10.0.1.50/24"),
+        )
+        .unwrap();
+        assert!(roles(&with_address, "amafu-0").contains(&NodeRole::Dashboard));
+        assert_eq!(roles(&with_address, "amafu-1"), BTreeSet::from([NodeRole::Compute]));
     }
 
     #[test]

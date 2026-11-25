@@ -92,8 +92,9 @@ pub fn node_configuration(
     machine: &MachineSection,
     credentials: &ClusterCredentials,
 ) -> Result<NodeConfiguration, CredentialsError> {
-    let roles: Vec<_> = machine.roles.iter().copied().collect();
-    let identity = credentials.authority.issue_node(&machine.node, &roles)?;
+    let roles = description.roles_of(machine);
+    let identity =
+        credentials.authority.issue_node(&machine.node, &roles.iter().copied().collect::<Vec<_>>())?;
     let mut addresses = BTreeSet::from([IpAddr::V4(machine.underlay_address())]);
     addresses.insert(IpAddr::V4(machine.reachable_address()));
     let addresses: Vec<IpAddr> = addresses.into_iter().collect();
@@ -106,11 +107,7 @@ pub fn node_configuration(
     let cluster = &description.cluster;
     Ok(NodeConfiguration {
         version: SUPPORTED_VERSION,
-        node: NodeSection {
-            name: machine.node.clone(),
-            roles: machine.roles.clone(),
-            zone: machine.zone.clone(),
-        },
+        node: NodeSection { name: machine.node.clone(), roles, zone: machine.zone.clone() },
         network: Some(machine.underlay.clone()),
         management: machine.management.clone(),
         storage: machine.storage.clone(),
