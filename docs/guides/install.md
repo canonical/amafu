@@ -129,3 +129,21 @@ amafu audit-sink create siem --file syslog.yaml
 ```
 
 See [storage plugins](storage-plugins.md) for backends provided by a vendor's plugin.
+
+### Distributed storage
+
+Amafu can keep volumes on disks in the compute nodes themselves, in several copies on different nodes or zones, with
+nothing else to install. Every compute node reports the disks it has; disks with partitions, filesystems or other
+data on them are listed with the reason they cannot be used.
+
+```sh
+amafu block-device list
+amafu storage-backend create pool --distributed \
+    --device node-1-scsi-qemu-harddisk-data --device node-2-scsi-qemu-harddisk-data --device node-3-scsi-qemu-harddisk-data
+amafu storage-backend list
+```
+
+Amafu takes the chosen disks over and keeps three copies of every volume by default (`--durability copies=2` to
+`copies=5`); it needs disks in at least as many failure domains as copies. A node that stops for a reboot is caught up
+when it returns; one that stays away for more than ten minutes has its copies rebuilt elsewhere when another failure
+domain has room. Give nodes a `storage` network in the install description to keep this traffic off the underlay.

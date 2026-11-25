@@ -1,6 +1,6 @@
 # 0036: A built-in distributed block store, written in Rust
 
-Status: proposed
+Status: accepted for milestone 7 (copies only; see "Built so far")
 
 ## Context
 
@@ -248,6 +248,26 @@ Each step is a set of small commits and leaves the cluster working.
 13. **Erasure coding:** `Durability::ErasureCoded`, re-encoding when the policy changes, partial-stripe writes through
     the primary.
 14. **Compression:** per-extent LZ4 by default, zstd optional, chosen per backend.
+
+## Built so far
+
+- **Crates:**
+  - `amafu-blockstore` holds the pure rules: extents, placement, membership, acceptance, recovery and capacity.
+  - `amafu-disk-service` holds every adapter: probing, labels, the extent store, the mutual-TLS server, the peer
+    protocol, the extent client, the ublk device, the provider and the attacher.
+  - The node wires both up in `distributed_storage.rs`.
+  - The controllers live in `amafu-controllers`, behind the `LocalDisks` trait.
+- **Durability:** copies only, 2 to 5. Erasure coding and compression are refused with a clear reason until the data
+  path implements them.
+- **Volumes start empty:** snapshots and clones, and copying an image into a volume, are not built yet.
+- **Disk I/O:** buffered writes followed by `fdatasync` on every copy, rather than O_DIRECT. Torn writes show up as
+  checksum mismatches and are repaired from another copy.
+- **Disk names:** nodes have no udev, so a node links `/dev/disk/by-id` names itself, from each disk's WWID, or from
+  its bus, model and serial.
+- **Compute-only nodes** report their disks and serve extents. They cannot write placements, so a recovered copy whose
+  primary sits on a compute-only node waits for a core member to promote it. Lifting this needs a narrowly checked
+  promotion path for nodes.
+- **The volume device process is not sandboxed yet.** It needs the ublk control device and the network.
 
 ## Consequences
 
