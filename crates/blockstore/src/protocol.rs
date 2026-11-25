@@ -1,0 +1,90 @@
+use amafu_domain::kinds::block_device::DiskId;
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::extent::ExtentAddress;
+use crate::rules::{Refusal, Stamp};
+
+pub const DISK_SERVICE_PORT: u16 = 7448;
+pub const REQUEST_HEADER: &str = "x-amafu-extent-request";
+pub const VERSION_HEADER: &str = "x-amafu-extent-version";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClientWrite {
+    pub stamp: Stamp,
+    pub extent: ExtentAddress,
+    pub offset: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClientRead {
+    pub stamp: Stamp,
+    pub extent: ExtentAddress,
+    pub offset: u64,
+    pub length: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplicatedWrite {
+    pub stamp: Stamp,
+    pub sender: DiskId,
+    pub extent: ExtentAddress,
+    pub offset: u64,
+    pub version: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WholeExtent {
+    pub stamp: Stamp,
+    pub sender: DiskId,
+    pub extent: ExtentAddress,
+    pub version: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GroupInventory {
+    pub stamp: Stamp,
+    pub sender: DiskId,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeleteExtents {
+    pub stamp: Stamp,
+    pub sender: DiskId,
+    pub extents: Vec<ExtentAddress>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Adopt {
+    pub group: u32,
+    pub epoch: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ForgetVolume {
+    pub volume: Uuid,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InventoryEntry {
+    pub extent: ExtentAddress,
+    pub version: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "outcome", rename_all = "kebab-case")]
+pub enum Outcome {
+    Done,
+    Refused(Refusal),
+}
+
+pub mod paths {
+    pub const CLIENT_WRITE: &str = "/v1/extents/write";
+    pub const CLIENT_READ: &str = "/v1/extents/read";
+    pub const REPLICATE: &str = "/v1/extents/replicate";
+    pub const WHOLE_EXTENT: &str = "/v1/extents/whole";
+    pub const INVENTORY: &str = "/v1/groups/inventory";
+    pub const DELETE: &str = "/v1/extents/delete";
+    pub const ADOPT: &str = "/v1/groups/adopt";
+    pub const FORGET_VOLUME: &str = "/v1/volumes/forget";
+}

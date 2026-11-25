@@ -114,6 +114,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "amafu-blockstore"
+version = "0.1.0"
+dependencies = [
+ "amafu-domain",
+ "proptest",
+ "serde",
+ "sha2",
+ "thiserror",
+ "time",
+ "uuid",
+]
+
+[[package]]
 name = "amafu-boot-slots"
 version = "0.1.0"
 dependencies = [

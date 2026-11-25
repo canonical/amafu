@@ -1,3 +1,5 @@
+use std::fmt::Write;
+
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
@@ -124,10 +126,10 @@ fn readable_part(path: &str) -> String {
 #[must_use]
 pub fn block_device_name(node: &NodeName, path: &str) -> ObjectName {
     let full = format!("{node}-{}", readable_part(path));
-    if full.len() <= LONGEST_NAME {
-        if let Ok(name) = ObjectName::new(full.trim_end_matches('-')) {
-            return name;
-        }
+    if full.len() <= LONGEST_NAME
+        && let Ok(name) = ObjectName::new(full.trim_end_matches('-'))
+    {
+        return name;
     }
     let digest = hex_prefix(&Sha256::digest(path.as_bytes()));
     let room = LONGEST_NAME - NAME_DIGEST_CHARACTERS - 1;
@@ -136,7 +138,12 @@ pub fn block_device_name(node: &NodeName, path: &str) -> ObjectName {
 }
 
 fn hex_prefix(digest: &[u8]) -> String {
-    digest.iter().map(|byte| format!("{byte:02x}")).collect::<String>()[..NAME_DIGEST_CHARACTERS].to_owned()
+    let mut text = String::new();
+    for byte in digest {
+        let _ = write!(text, "{byte:02x}");
+    }
+    text.truncate(NAME_DIGEST_CHARACTERS);
+    text
 }
 
 #[cfg(test)]

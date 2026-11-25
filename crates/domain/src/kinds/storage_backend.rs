@@ -329,7 +329,7 @@ impl Validate for StorageBackendSpecification {
                 "cannot change; only the devices and the durability can",
             ),
             (provider, previous) => {
-                error.check(provider == previous, "specification.provider", "cannot change")
+                error.check(provider == previous, "specification.provider", "cannot change");
             }
         }
         error.into_result()
