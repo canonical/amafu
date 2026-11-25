@@ -270,6 +270,8 @@ pub struct NodeStatus {
     pub store: Option<StoreHealth>,
     #[serde(default)]
     pub holds_cluster_address: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub storage_address: Option<Ipv4Addr>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]

@@ -27,6 +27,7 @@ pub struct NodeIdentity {
     pub cpu_baseline: CpuBaseline,
     pub zone: Option<ZoneName>,
     pub underlay_address: Option<Ipv4Addr>,
+    pub storage_address: Option<Ipv4Addr>,
     pub software_version: String,
     pub heartbeat_interval: Duration,
 }
@@ -48,6 +49,7 @@ impl NodeIdentity {
             capacity: self.capacity,
             cpu_baseline: self.cpu_baseline,
             underlay_address: self.underlay_address,
+            storage_address: self.storage_address,
             software_version: self.software_version.clone(),
             last_heartbeat: Some(now),
             boot: report.boot,
@@ -258,6 +260,7 @@ mod tests {
             cpu_baseline: CpuBaseline::X86_64Version3,
             zone: None,
             underlay_address: Some(Ipv4Addr::new(10, 0, 0, 1)),
+            storage_address: None,
             software_version: String::from("0.1.0"),
             heartbeat_interval: Duration::from_secs(10),
         }

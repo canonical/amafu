@@ -91,6 +91,8 @@ pub struct MachineSection {
     pub underlay: UnderlayConfiguration,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub management: Option<UnderlayConfiguration>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub storage: Option<UnderlayConfiguration>,
 }
 
 impl MachineSection {

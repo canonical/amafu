@@ -623,6 +623,7 @@ impl SimulatedWorld {
             cpu_baseline: CpuBaseline::X86_64Version3,
             zone: None,
             underlay_address: Some(underlay_address),
+            storage_address: None,
             software_version: String::from(env!("CARGO_PKG_VERSION")),
             heartbeat_interval: Duration::from_secs(10),
         };

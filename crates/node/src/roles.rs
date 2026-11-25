@@ -215,6 +215,7 @@ fn node_identity(configuration: &NodeConfiguration) -> anyhow::Result<NodeIdenti
         ),
         zone: configuration.node.zone.clone(),
         underlay_address: configuration.network.as_ref().map(|network| network.address.address),
+        storage_address: configuration.storage_address(),
         software_version: String::from(env!("CARGO_PKG_VERSION")),
         heartbeat_interval: HEARTBEAT_INTERVAL,
     })

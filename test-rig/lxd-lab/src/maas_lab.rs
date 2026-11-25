@@ -317,6 +317,7 @@ fn install_description(
                     mtu: None,
                 },
                 management: None,
+                storage: None,
             }
         })
         .collect();

@@ -145,6 +145,7 @@ impl SimulatedFleet {
                 cpu_baseline: CpuBaseline::X86_64Version3,
                 zone: None,
                 underlay_address: None,
+                storage_address: None,
                 software_version: String::from(env!("CARGO_PKG_VERSION")),
                 heartbeat_interval: HEARTBEAT_INTERVAL,
             };

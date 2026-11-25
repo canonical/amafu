@@ -93,7 +93,9 @@ pub async fn early_boot() -> anyhow::Result<(NodeConfiguration, ModuleLoading)> 
     warm_guest_boot_files(&configuration);
     let data_partition = wait_for_partition(DATA_PARTITION_NAME).await?;
     mount_data_partition(&data_partition, &configuration.directories.data)?;
-    for interface in [&configuration.management, &configuration.network].into_iter().flatten() {
+    for interface in
+        [&configuration.management, &configuration.network, &configuration.storage].into_iter().flatten()
+    {
         amafu_network::configure_underlay(interface).await?;
     }
     write_name_resolution(&configuration.compute.resolvers)?;

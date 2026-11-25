@@ -27,6 +27,8 @@ pub struct NodeConfiguration {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub management: Option<UnderlayConfiguration>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub storage: Option<UnderlayConfiguration>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identity: Option<IdentitySection>,
     pub api: ApiSection,
     #[serde(default)]
@@ -365,6 +367,11 @@ pub enum ConfigurationError {
 }
 
 impl NodeConfiguration {
+    #[must_use]
+    pub fn storage_address(&self) -> Option<std::net::Ipv4Addr> {
+        self.storage.as_ref().or(self.network.as_ref()).map(|network| network.address.address)
+    }
+
     #[must_use]
     pub fn platform_api(&self) -> Vec<SocketAddrV4> {
         let port = self.api.listen.port();

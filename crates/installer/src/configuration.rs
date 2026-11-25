@@ -113,6 +113,7 @@ pub fn node_configuration(
         },
         network: Some(machine.underlay.clone()),
         management: machine.management.clone(),
+        storage: machine.storage.clone(),
         identity: Some(IdentitySection {
             certificate: identity.certificate_pem,
             private_key: identity.private_key_pem,

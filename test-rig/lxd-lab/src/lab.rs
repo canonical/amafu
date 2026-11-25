@@ -139,6 +139,7 @@ fn node_configuration(
             gateway: Some(settings.gateway),
             mtu: Some(MANAGEMENT_MTU),
         }),
+        storage: None,
         identity: Some(IdentitySection {
             certificate: credentials.identity.certificate_pem.clone(),
             private_key: credentials.identity.private_key_pem.clone(),

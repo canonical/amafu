@@ -65,6 +65,7 @@ fn configuration(
         node: NodeSection { name, roles: BTreeSet::from([NodeRole::Core]), zone: None },
         network: None,
         management: None,
+        storage: None,
         identity: Some(IdentitySection {
             certificate: identity.certificate_pem,
             private_key: identity.private_key_pem,
