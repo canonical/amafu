@@ -14,11 +14,12 @@ impl fmt::Display for FeatureLevel {
     }
 }
 
-pub const SUPPORTED_FEATURE_LEVEL: FeatureLevel = FeatureLevel(2);
+pub const SUPPORTED_FEATURE_LEVEL: FeatureLevel = FeatureLevel(3);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Feature {
     ClusterAddress,
+    DistributedStorage,
     ParallelMigrationStreams,
     DedicatedSubscriptionRelays,
 }
@@ -28,8 +29,9 @@ impl Feature {
     pub const fn introduced_in(self) -> FeatureLevel {
         match self {
             Self::ClusterAddress => FeatureLevel(2),
-            Self::ParallelMigrationStreams => FeatureLevel(3),
-            Self::DedicatedSubscriptionRelays => FeatureLevel(4),
+            Self::DistributedStorage => FeatureLevel(3),
+            Self::ParallelMigrationStreams => FeatureLevel(4),
+            Self::DedicatedSubscriptionRelays => FeatureLevel(5),
         }
     }
 
