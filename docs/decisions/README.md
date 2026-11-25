@@ -39,3 +39,4 @@ Each record states a decision that is hard to reverse, why it was taken, and wha
 | [0033](0033-juju-on-lxd-pods-and-guest-inventory.md) | Juju runs on LXD pods; Amafu sees what VMs host |
 | [0034](0034-planned-restarts-leave-the-store-in-order.md) | Planned restarts leave the store in order |
 | [0035](0035-the-dashboard-and-api-on-a-cluster-address.md) | The dashboard runs on the nodes; the dashboard and the API share one cluster address |
+| [0036](0036-built-in-distributed-block-storage.md) | A built-in distributed block store, written in Rust (proposed) |
