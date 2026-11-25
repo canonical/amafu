@@ -14,7 +14,7 @@ LAB_ENDPOINTS="${LAB_ENDPOINTS:-10.20.0.11,10.20.0.12,10.20.0.13}"
 LAB_NODE_INSTANCES="${LAB_NODE_INSTANCES:-amafu-node-1,amafu-node-2,amafu-node-3}"
 LAB_LXD_PROJECT="${LAB_LXD_PROJECT:-amafu}"
 LAB_PROJECTS="${LAB_PROJECTS:-default}"
-LAB_FEATURE_LEVEL="${LAB_FEATURE_LEVEL:-2}"
+LAB_FEATURE_LEVEL="${LAB_FEATURE_LEVEL:-}"
 LAB_CANARY_COUNT="${LAB_CANARY_COUNT:-1}"
 LAB_SOAK_SECONDS="${LAB_SOAK_SECONDS:-30}"
 LAB_HEALTH_DEADLINE_SECONDS="${LAB_HEALTH_DEADLINE_SECONDS:-900}"
@@ -73,6 +73,10 @@ done
 
 COMMIT="$(git -C "$ROOT" rev-parse --verify "$REF^{commit}")"
 SHORT_COMMIT="$(git -C "$ROOT" rev-parse --short "$COMMIT")"
+if [[ -z "$LAB_FEATURE_LEVEL" ]]; then
+  LAB_FEATURE_LEVEL="$(git -C "$ROOT" show "$COMMIT:crates/domain/src/features.rs" \
+    | sed -n 's/.*SUPPORTED_FEATURE_LEVEL: FeatureLevel = FeatureLevel(\([0-9]*\)).*/\1/p')"
+fi
 ARTIFACTS="$ROOT/target/lab-release/$SHORT_COMMIT"
 mkdir -p "$ARTIFACTS"
 LOG="$ARTIFACTS/release-$(date -u +%Y%m%dT%H%M%SZ).log"
