@@ -1,4 +1,5 @@
 mod audit_sink;
+mod block_device;
 mod catalog;
 mod cluster_address;
 mod connection;
@@ -64,6 +65,8 @@ enum Command {
     SecurityGroup(security_group::SecurityGroupCommand),
     #[command(subcommand, about = "Declare where volumes are kept")]
     StorageBackend(storage_backend::StorageBackendCommand),
+    #[command(subcommand, about = "See the disks compute nodes can give to distributed storage")]
+    BlockDevice(block_device::BlockDeviceCommand),
     #[command(subcommand, about = "Inspect and manage nodes")]
     Node(node::NodeCommand),
     #[command(
@@ -124,6 +127,7 @@ async fn run(arguments: Arguments) -> anyhow::Result<()> {
         Command::FloatingIp(command) => floating_ip::run(&client, command, arguments.output).await,
         Command::SecurityGroup(command) => security_group::run(&client, command, arguments.output).await,
         Command::StorageBackend(command) => storage_backend::run(&client, command, arguments.output).await,
+        Command::BlockDevice(command) => block_device::run(&client, command, arguments.output).await,
         Command::Node(command) => node::run(&client, command, arguments.output).await,
         Command::Operation(command) => operation::run(&client, command, arguments.output).await,
         Command::AuditSink(command) => audit_sink::run(&client, command, arguments.output).await,
