@@ -41,6 +41,20 @@ pub enum StoreError {
     Corrupt(String),
 }
 
+pub const MAX_OBJECT_BYTES: usize = 256 * 1024;
+
+pub fn check_object_size(reference: &ObjectReference, encoded_bytes: usize) -> Result<(), StoreError> {
+    if encoded_bytes > MAX_OBJECT_BYTES {
+        return Err(StoreError::Refused(format!(
+            "{} {} is {encoded_bytes} bytes, over the {} KiB limit for one object",
+            reference.kind,
+            reference.name,
+            MAX_OBJECT_BYTES / 1024
+        )));
+    }
+    Ok(())
+}
+
 pub type ObjectFilter<'filter> = dyn for<'object> Fn(&'object Value) -> bool + Send + Sync + 'filter;
 
 #[async_trait::async_trait]

@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 use amafu_domain::{ObjectReference, ProjectName};
-use amafu_interfaces::{Consistency, Fence, Store, StoreError, StoredRecord, WatchEvent};
+use amafu_interfaces::{Consistency, Fence, Store, StoreError, StoredRecord, WatchEvent, check_object_size};
 use futures::StreamExt;
 use futures::channel::mpsc::{UnboundedSender, unbounded};
 use futures::stream::BoxStream;
@@ -152,6 +152,9 @@ impl MemoryStore {
         expected_revision: Option<u64>,
         replacement: Option<Value>,
     ) -> Result<u64, StoreError> {
+        if let Some(object) = &replacement {
+            check_object_size(reference, object.to_string().len())?;
+        }
         let current_revision = state.records.get(reference).map(|record| record.revision);
         if current_revision != expected_revision {
             return Err(StoreError::Conflict);

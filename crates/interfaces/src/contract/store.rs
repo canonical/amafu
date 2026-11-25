@@ -2,7 +2,7 @@ use amafu_domain::{ObjectName, ObjectReference, ProjectName};
 use serde_json::json;
 
 use super::{ContractViolation, ensure, succeed};
-use crate::store::{Consistency, Fence, Store, StoreError};
+use crate::store::{Consistency, Fence, MAX_OBJECT_BYTES, Store, StoreError};
 
 fn reference(kind: &str, project: Option<&str>, name: &str) -> Result<ObjectReference, ContractViolation> {
     let project = project.map(ProjectName::new).transpose();
@@ -15,6 +15,19 @@ pub async fn store_contract(store: &dyn Store) -> Result<(), ContractViolation> 
     let first = reference("ContractKind", Some("project-a"), "first")?;
     let second = reference("ContractKind", Some("project-b"), "second")?;
     let other_kind = reference("OtherContractKind", None, "third")?;
+
+    let oversized = json!({"value": "x".repeat(MAX_OBJECT_BYTES)});
+    let refused = store.compare_and_swap(&first, None, Some(oversized)).await;
+    ensure(
+        matches!(refused, Err(StoreError::Refused(_))),
+        "an object over the size limit is refused",
+        &refused,
+    )?;
+    let listed = succeed(
+        store.list("ContractKind", None, Consistency::Linearizable).await,
+        "listing after a refused write works",
+    )?;
+    ensure(listed.is_empty(), "a refused object leaves nothing behind", &listed)?;
 
     let missing =
         succeed(store.read(&first, Consistency::Linearizable).await, "reading a missing object works")?;

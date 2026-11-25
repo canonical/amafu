@@ -59,7 +59,9 @@ pub use provisioning::{Installation, MachineName, MachineProvisioner, MachineSta
 pub use storage::{
     AttachTarget, FencedNode, Storage, StorageProtocol, StorageProvider, VolumeAttacher, VolumeRequest,
 };
-pub use store::{Consistency, Fence, Store, StoreError, StoredRecord, WatchEvent};
+pub use store::{
+    Consistency, Fence, MAX_OBJECT_BYTES, Store, StoreError, StoredRecord, WatchEvent, check_object_size,
+};
 pub use subscription::{CoreConnection, SliceChange, SliceChanges, SliceRecord};
 pub use tools::ExternalTool;
 pub use watchdog::Watchdog;
