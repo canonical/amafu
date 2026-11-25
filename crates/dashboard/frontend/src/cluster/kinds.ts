@@ -179,8 +179,32 @@ export type Node = ClusterObject<
   }
 >;
 
+export type Durability = { type: "copies"; count: number } | { type: "erasure-coded"; data: number; parity: number };
+
+export interface DistributedStatus {
+  raw_bytes: number;
+  usable_bytes: number;
+  used_bytes: number;
+  healthy_groups: number;
+  recovering_groups: number;
+  degraded_groups: number;
+  unavailable_groups: number;
+}
+
+export type DeviceState =
+  | { state: "available" }
+  | { state: "unavailable"; reason: string }
+  | { state: "claimed"; backend: string; disk: string }
+  | { state: "failed"; reason: string };
+
+export type BlockDevice = ClusterObject<
+  { node: string; path: string; size_bytes: number; model?: string; serial?: string; is_rotational?: boolean },
+  DeviceState & { last_heartbeat?: string; extent_slots?: number; used_extent_slots?: number }
+>;
+
 export type StorageProvider =
   | { type: "local-disk" }
+  | { type: "distributed"; devices: string[]; durability?: Durability; placement_groups?: number }
   | { type: "nfs"; server: string; export: string }
   | { type: "nvme-tcp"; management: string; addresses: string[]; pool: string }
   | { type: "ceph-rbd"; monitors: string[]; pool: string; user: string; management: string }
@@ -194,7 +218,7 @@ export type StorageProvider =
 
 export type StorageBackend = ClusterObject<
   { provider: StorageProvider },
-  { phase?: "unknown" | "ready" | "unreachable"; message?: string }
+  { phase?: "unknown" | "ready" | "unreachable"; message?: string; distributed?: DistributedStatus }
 >;
 
 export interface VmReference {
