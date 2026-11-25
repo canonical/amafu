@@ -326,7 +326,11 @@ impl DiskService {
             {
                 continue;
             }
-            for member in group.recovering_members().collect::<Vec<_>>() {
+            let reachable = group
+                .recovering_members()
+                .filter(|member| placement.disks.get(member).is_some_and(|disk| disk.is_reachable))
+                .collect::<Vec<_>>();
+            for member in reachable {
                 if let Err(refusal) = self.recover(&placement, number, group, member).await {
                     tracing::debug!(%refusal, group = number, %member, "recovering a copy did not finish this pass");
                 }

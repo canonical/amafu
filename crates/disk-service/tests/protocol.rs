@@ -18,7 +18,9 @@ mod protocol {
     use amafu_domain::NodeName;
     use amafu_domain::durability::Durability;
     use amafu_domain::kinds::block_device::DiskId;
-    use amafu_domain::kinds::storage_placement::{PlacedDisk, Revocation, StoragePlacementSpecification};
+    use amafu_domain::kinds::storage_placement::{
+        MemberRole, PlacedDisk, Revocation, StoragePlacementSpecification,
+    };
     use bytes::Bytes;
 
     const GROUPS: u32 = 4;
@@ -142,6 +144,7 @@ mod protocol {
     struct Cluster {
         placement: Arc<SharedPlacement>,
         peers: Arc<LocalPeers>,
+        caches: Vec<Arc<PlacementCache>>,
         disks: Vec<tempfile::NamedTempFile>,
         client: NodeName,
     }
@@ -173,11 +176,13 @@ mod protocol {
                 revoked_nodes: BTreeMap::new(),
             });
             let mut files = Vec::new();
+            let mut caches = Vec::new();
             for (number, member) in (1..).zip(members) {
                 let file = tempfile::NamedTempFile::new().unwrap();
                 file.as_file().set_len(DATA_START + 16 * SLOT_BYTES).unwrap();
                 let cache = Arc::new(PlacementCache::new(Arc::clone(&placement) as Arc<dyn PlacementSource>));
                 cache.refresh().await.unwrap();
+                caches.push(Arc::clone(&cache));
                 let service = DiskService::new(
                     member,
                     NodeName::new(format!("node-{number}")).unwrap(),
@@ -188,7 +193,7 @@ mod protocol {
                 peers.services.lock().unwrap().insert(member, Arc::new(service));
                 files.push(file);
             }
-            Self { placement, peers, disks: files, client: NodeName::new("node-9").unwrap() }
+            Self { placement, peers, caches, disks: files, client: NodeName::new("node-9").unwrap() }
         }
 
         fn service(&self, disk: DiskId) -> Arc<DiskService> {
@@ -203,7 +208,7 @@ mod protocol {
             self.peers.down.lock().unwrap().remove(&disk);
         }
 
-        fn reconcile(&self) {
+        async fn reconcile(&self) {
             let mut placement = self.placement.get();
             let down = self.peers.down.lock().unwrap().clone();
             let reachable: BTreeSet<DiskId> =
@@ -214,7 +219,13 @@ mod protocol {
                     GroupView { wanted: &wanted, pieces: 3, reachable: &reachable, may_add_members: true };
                 *group = membership::next(group, &view);
             }
+            for (disk, placed) in &mut placement.disks {
+                placed.is_reachable = reachable.contains(disk);
+            }
             self.placement.set(placement);
+            for cache in &self.caches {
+                cache.refresh().await.unwrap();
+            }
         }
 
         fn primary_of(&self, extent: ExtentAddress) -> (u32, u64, DiskId) {
@@ -265,7 +276,7 @@ mod protocol {
         let secondary = [disk(1), disk(2), disk(3)].into_iter().find(|disk| *disk != primary).unwrap();
         cluster.take_down(secondary);
         assert!(cluster.write(extent(1), 1).await.is_err());
-        cluster.reconcile();
+        cluster.reconcile().await;
         cluster.write(extent(1), 2).await.unwrap();
         assert_eq!(cluster.read(extent(1)).await.unwrap(), vec![2; 4096]);
     }
@@ -276,7 +287,7 @@ mod protocol {
         cluster.write(extent(2), 7).await.unwrap();
         let (_, old_epoch, old_primary) = cluster.primary_of(extent(2));
         cluster.take_down(old_primary);
-        cluster.reconcile();
+        cluster.reconcile().await;
         let (_, new_epoch, new_primary) = cluster.primary_of(extent(2));
         assert_ne!(new_primary, old_primary);
         assert!(new_epoch > old_epoch);
@@ -291,12 +302,12 @@ mod protocol {
         let (_, _, primary) = cluster.primary_of(extent(3));
         let lagging = [disk(1), disk(2), disk(3)].into_iter().find(|disk| *disk != primary).unwrap();
         cluster.take_down(lagging);
-        cluster.reconcile();
+        cluster.reconcile().await;
         for round in 0..3 {
             cluster.write(extent(3), round).await.unwrap();
         }
         cluster.bring_back(lagging);
-        cluster.reconcile();
+        cluster.reconcile().await;
         for _ in 0..3 {
             for member in [disk(1), disk(2), disk(3)] {
                 cluster.service(member).look_after_groups().await;
@@ -306,6 +317,22 @@ mod protocol {
         let group = placement.group(extent(3).group(GROUPS)).unwrap();
         assert_eq!(group.active_members().count(), 3);
         assert_eq!(cluster.version_on(lagging, extent(3)), cluster.version_on(primary, extent(3)));
+    }
+
+    #[tokio::test]
+    async fn a_copy_the_placement_calls_unreachable_stays_recovering() {
+        let cluster = Cluster::of_three().await;
+        let (_, _, primary) = cluster.primary_of(extent(3));
+        let lagging = [disk(1), disk(2), disk(3)].into_iter().find(|disk| *disk != primary).unwrap();
+        cluster.take_down(lagging);
+        cluster.reconcile().await;
+        cluster.bring_back(lagging);
+        for member in [disk(1), disk(2), disk(3)] {
+            cluster.service(member).look_after_groups().await;
+        }
+        let placement = cluster.placement.get();
+        let group = placement.group(extent(3).group(GROUPS)).unwrap();
+        assert_eq!(group.role_of(lagging), Some(MemberRole::Recovering));
     }
 
     #[tokio::test]
