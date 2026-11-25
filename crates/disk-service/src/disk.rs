@@ -83,6 +83,12 @@ impl DiskService {
     }
 
     #[must_use]
+    pub fn node_of(&self, disk: DiskId) -> Option<NodeName> {
+        let (placement, _) = self.placement.current()?;
+        placement.disks.get(&disk).map(|placed| placed.node.clone())
+    }
+
+    #[must_use]
     pub fn usage(&self) -> (u64, u64) {
         self.extents.usage()
     }

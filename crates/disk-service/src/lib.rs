@@ -1,6 +1,10 @@
+pub mod client;
 pub mod disk;
 pub mod extents;
+pub mod http_peers;
 pub mod label;
 pub mod locks;
 pub mod placement;
 pub mod probe;
+pub mod server;
+pub mod transport;
