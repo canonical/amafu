@@ -2,6 +2,7 @@
 mod protocol {
     use std::collections::{BTreeMap, BTreeSet};
     use std::os::unix::fs::FileExt;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex, PoisonError};
     use std::time::Duration;
 
@@ -14,7 +15,9 @@ mod protocol {
     use amafu_blockstore::{BLOCK_BYTES, ExtentAddress};
     use amafu_disk_service::disk::{Answer, DiskService};
     use amafu_disk_service::extents::{DATA_START, ExtentStore, SLOT_BYTES};
-    use amafu_disk_service::placement::{FetchedExtent, PeerError, Peers, PlacementCache, PlacementSource};
+    use amafu_disk_service::placement::{
+        FetchedExtent, PeerError, Peers, PlacementCache, PlacementSource, Promotion, apply_promotions,
+    };
     use amafu_domain::NodeName;
     use amafu_domain::durability::Durability;
     use amafu_domain::kinds::block_device::DiskId;
@@ -23,7 +26,7 @@ mod protocol {
     };
     use bytes::Bytes;
 
-    const GROUPS: u32 = 4;
+    const GROUPS: u32 = 16;
 
     fn disk(number: u128) -> DiskId {
         DiskId(uuid::Uuid::from_u128(number))
@@ -39,6 +42,7 @@ mod protocol {
     #[derive(Default)]
     struct SharedPlacement {
         placement: Mutex<Option<StoragePlacementSpecification>>,
+        writes: AtomicUsize,
     }
 
     impl SharedPlacement {
@@ -57,16 +61,14 @@ mod protocol {
             Ok(self.get())
         }
 
-        async fn promote(&self, group: u32, disk: DiskId, epoch: u64) -> Result<(), String> {
+        async fn promote(&self, promotions: &[Promotion]) -> Result<Vec<Promotion>, String> {
             let mut placement = self.get();
-            let index = usize::try_from(group).unwrap();
-            if placement.groups[index].epoch != epoch {
-                return Err(String::from("the group moved on"));
+            let applied = apply_promotions(&mut placement, promotions);
+            if !applied.is_empty() {
+                self.writes.fetch_add(1, Ordering::SeqCst);
+                self.set(placement);
             }
-            placement.groups[index] =
-                membership::promote(&placement.groups[index], disk).ok_or("not recovering")?;
-            self.set(placement);
-            Ok(())
+            Ok(applied)
         }
     }
 
@@ -333,6 +335,29 @@ mod protocol {
         let placement = cluster.placement.get();
         let group = placement.group(extent(3).group(GROUPS)).unwrap();
         assert_eq!(group.role_of(lagging), Some(MemberRole::Recovering));
+    }
+
+    #[tokio::test]
+    async fn a_recovery_pass_writes_the_placement_at_most_once_per_primary() {
+        let cluster = Cluster::of_three().await;
+        cluster.take_down(disk(3));
+        cluster.reconcile().await;
+        for index in 0..8 {
+            cluster.write(extent(index), 1).await.unwrap();
+        }
+        cluster.bring_back(disk(3));
+        cluster.reconcile().await;
+        let before = cluster.placement.writes.load(Ordering::SeqCst);
+        for _ in 0..2 {
+            let pass_started = cluster.placement.writes.load(Ordering::SeqCst);
+            for member in [disk(1), disk(2), disk(3)] {
+                cluster.service(member).look_after_groups().await;
+            }
+            assert!(cluster.placement.writes.load(Ordering::SeqCst) - pass_started <= 3);
+        }
+        let placement = cluster.placement.get();
+        assert!(placement.groups.iter().all(|group| group.active_members().count() == 3));
+        assert!(cluster.placement.writes.load(Ordering::SeqCst) - before <= 6);
     }
 
     #[tokio::test]

@@ -3,15 +3,13 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use amafu_api::node_identity::{NodeAuthenticator, PeerCertificate};
-use amafu_blockstore::membership;
-use amafu_domain::kinds::block_device::DiskId;
 use amafu_domain::kinds::node::NodeRole;
 use amafu_domain::kinds::storage_placement::{StoragePlacement, StoragePlacementSpecification};
 use amafu_domain::{Change, ObjectName, ObjectReference};
 use amafu_interfaces::objects::{apply, get};
 use amafu_interfaces::{Consistency, Store};
 
-use crate::placement::PlacementSource;
+use crate::placement::{PlacementSource, Promotion, apply_promotions};
 use crate::server::{Caller, PeerAuthenticator};
 
 const CALLER_CACHE: Duration = Duration::from_secs(60);
@@ -38,29 +36,25 @@ impl PlacementSource for StorePlacementSource {
             .ok_or_else(|| String::from("the backend has no placement yet"))
     }
 
-    async fn promote(&self, group: u32, disk: DiskId, epoch: u64) -> Result<(), String> {
+    async fn promote(&self, promotions: &[Promotion]) -> Result<Vec<Promotion>, String> {
         let placement =
             get::<StoragePlacement>(self.store.as_ref(), &self.reference, Consistency::Linearizable)
                 .await
                 .map_err(|error| error.to_string())?
                 .ok_or("the backend has no placement")?;
-        let index = usize::try_from(group).map_err(|error| error.to_string())?;
-        let current = placement.specification.groups.get(index).ok_or("no such placement group")?;
-        if current.epoch != epoch {
-            return Err(format!("placement group {group} moved on to epoch {}", current.epoch));
-        }
-        let promoted =
-            membership::promote(current, disk).ok_or("the disk is not recovering in that group")?;
         let mut specification = placement.specification.clone();
-        specification.groups[index] = promoted;
+        let applied = apply_promotions(&mut specification, promotions);
+        if applied.is_empty() {
+            return Ok(applied);
+        }
         let change = Change::UpdateSpecification {
             expected_generation: Some(placement.metadata.generation),
             specification,
         };
         apply::<StoragePlacement>(self.store.as_ref(), &self.reference, change)
             .await
-            .map(drop)
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string())?;
+        Ok(applied)
     }
 }
 

@@ -1,6 +1,7 @@
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
+use amafu_blockstore::membership;
 use amafu_blockstore::protocol::{
     Adopt, DeleteExtents, FetchExtent, GroupInventory, InventoryEntry, Outcome, ReplicatedWrite, WholeExtent,
 };
@@ -12,7 +13,36 @@ use bytes::Bytes;
 pub trait PlacementSource: Send + Sync {
     async fn read(&self) -> Result<StoragePlacementSpecification, String>;
 
-    async fn promote(&self, group: u32, disk: DiskId, epoch: u64) -> Result<(), String>;
+    async fn promote(&self, promotions: &[Promotion]) -> Result<Vec<Promotion>, String>;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Promotion {
+    pub group: u32,
+    pub disk: DiskId,
+    pub epoch: u64,
+}
+
+pub fn apply_promotions(
+    placement: &mut StoragePlacementSpecification,
+    promotions: &[Promotion],
+) -> Vec<Promotion> {
+    let mut applied = Vec::new();
+    for promotion in promotions {
+        let Some(group) =
+            usize::try_from(promotion.group).ok().and_then(|index| placement.groups.get_mut(index))
+        else {
+            continue;
+        };
+        if group.epoch != promotion.epoch {
+            continue;
+        }
+        if let Some(promoted) = membership::promote(group, promotion.disk) {
+            *group = promoted;
+            applied.push(*promotion);
+        }
+    }
+    applied
 }
 
 #[derive(Debug, thiserror::Error)]

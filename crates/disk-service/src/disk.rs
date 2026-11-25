@@ -14,14 +14,14 @@ use amafu_blockstore::rules::{
 use amafu_blockstore::versions::{Replicated, next_version, on_replicated_write};
 use amafu_domain::NodeName;
 use amafu_domain::kinds::block_device::DiskId;
-use amafu_domain::kinds::storage_placement::{MemberRole, PlacementGroup, StoragePlacementSpecification};
+use amafu_domain::kinds::storage_placement::{MemberRole, StoragePlacementSpecification};
 use bytes::Bytes;
 use futures::future::join_all;
 use uuid::Uuid;
 
 use crate::extents::{ExtentError, ExtentStore};
 use crate::locks::{Gates, KeyedLocks};
-use crate::placement::{FetchedExtent, PeerError, Peers, PlacementCache};
+use crate::placement::{FetchedExtent, PeerError, Peers, PlacementCache, Promotion};
 
 pub type Answer<T> = Result<T, Refusal>;
 
@@ -317,6 +317,7 @@ impl DiskService {
         let Some((placement, _)) = self.placement.current() else {
             return;
         };
+        let mut caught_up = Vec::new();
         for (number, group) in (0_u32..).zip(&placement.groups) {
             if group.primary() != Some(self.me) {
                 continue;
@@ -331,10 +332,18 @@ impl DiskService {
                 .filter(|member| placement.disks.get(member).is_some_and(|disk| disk.is_reachable))
                 .collect::<Vec<_>>();
             for member in reachable {
-                if let Err(refusal) = self.recover(&placement, number, group, member).await {
-                    tracing::debug!(%refusal, group = number, %member, "recovering a copy did not finish this pass");
+                let promotion = Promotion { group: number, disk: member, epoch: group.epoch };
+                match self.catch_up(&placement, promotion).await {
+                    Ok(true) => caught_up.push(promotion),
+                    Ok(false) => {}
+                    Err(refusal) => {
+                        tracing::debug!(%refusal, group = number, %member, "recovering a copy did not finish this pass");
+                    }
                 }
             }
+        }
+        if let Err(refusal) = self.promote(&placement, &caught_up).await {
+            tracing::debug!(%refusal, copies = caught_up.len(), "promoting recovered copies did not finish this pass");
         }
     }
 
@@ -344,44 +353,58 @@ impl DiskService {
         Ok(entries.into_iter().map(|entry| (entry.extent, entry.version)).collect())
     }
 
-    async fn recover(
+    async fn is_caught_up(
         &self,
         placement: &StoragePlacementSpecification,
-        number: u32,
-        group: &PlacementGroup,
-        member: DiskId,
-    ) -> Answer<()> {
-        let stamp = self.stamp(number, group.epoch);
-        let mine = self.group_versions(placement.groups.len(), number);
-        let theirs = self.member_versions(&stamp, member).await?;
-        let missing = differences(&mine, &theirs);
+        promotion: Promotion,
+    ) -> Answer<bool> {
+        let stamp = self.stamp(promotion.group, promotion.epoch);
+        let mine = self.group_versions(placement.groups.len(), promotion.group);
+        Ok(differences(&mine, &self.member_versions(&stamp, promotion.disk).await?).is_empty())
+    }
+
+    async fn catch_up(
+        &self,
+        placement: &StoragePlacementSpecification,
+        promotion: Promotion,
+    ) -> Answer<bool> {
+        let stamp = self.stamp(promotion.group, promotion.epoch);
+        let mine = self.group_versions(placement.groups.len(), promotion.group);
+        let missing = differences(&mine, &self.member_versions(&stamp, promotion.disk).await?);
         if missing.is_empty() {
-            return self.promote(placement, &stamp, member).await;
+            return Ok(true);
         }
         for extent in missing.to_copy {
             let _extent = self.extent_locks.lock(&extent).await;
-            self.send_whole(member, &stamp, extent).await?;
+            self.send_whole(promotion.disk, &stamp, extent).await?;
         }
         if !missing.to_delete.is_empty() {
             let request = DeleteExtents { stamp, sender: self.me, extents: missing.to_delete };
-            self.peers.delete(member, &request).await.map_err(unreachable_peer).and_then(done)?;
+            self.peers.delete(promotion.disk, &request).await.map_err(unreachable_peer).and_then(done)?;
         }
-        Ok(())
+        Ok(false)
     }
 
     async fn promote(
         &self,
         placement: &StoragePlacementSpecification,
-        stamp: &Stamp,
-        member: DiskId,
+        caught_up: &[Promotion],
     ) -> Answer<()> {
-        let _closed = self.gates.close(&stamp.group).await;
-        let mine = self.group_versions(placement.groups.len(), stamp.group);
-        if differences(&mine, &self.member_versions(stamp, member).await?).is_empty() {
-            self.placement.source().promote(stamp.group, member, stamp.epoch).await.map_err(failed)?;
-            self.placement.refresh().await.map_err(failed)?;
-            tracing::info!(group = stamp.group, %member, "a recovered copy is active again");
+        let mut closed = Vec::new();
+        let mut ready = Vec::new();
+        for promotion in caught_up {
+            closed.push(self.gates.close(&promotion.group).await);
+            if self.is_caught_up(placement, *promotion).await? {
+                ready.push(*promotion);
+            }
         }
+        if ready.is_empty() {
+            return Ok(());
+        }
+        let promoted = self.placement.source().promote(&ready).await.map_err(failed)?;
+        self.placement.refresh().await.map_err(failed)?;
+        drop(closed);
+        tracing::info!(copies = promoted.len(), "recovered copies are active again");
         Ok(())
     }
 
