@@ -274,6 +274,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "amafu-disk-service"
+version = "0.1.0"
+dependencies = [
+ "amafu-api",
+ "amafu-blockstore",
+ "amafu-domain",
+ "amafu-interfaces",
+ "async-trait",
+ "axum",
+ "bytes",
+ "crc32fast",
+ "futures",
+ "reqwest",
+ "rustls",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "time",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "amafu-domain"
 version = "0.1.0"
 dependencies = [

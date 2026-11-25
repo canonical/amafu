@@ -1,0 +1,340 @@
+#[cfg(test)]
+mod protocol {
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::os::unix::fs::FileExt;
+    use std::sync::{Arc, Mutex, PoisonError};
+    use std::time::Duration;
+
+    use amafu_blockstore::membership::{self, GroupView};
+    use amafu_blockstore::protocol::{
+        Adopt, ClientRead, ClientWrite, DeleteExtents, FetchExtent, GroupInventory, InventoryEntry, Outcome,
+        ReplicatedWrite, WholeExtent,
+    };
+    use amafu_blockstore::rules::{Refusal, Stamp};
+    use amafu_blockstore::{BLOCK_BYTES, ExtentAddress};
+    use amafu_disk_service::disk::{Answer, DiskService};
+    use amafu_disk_service::extents::{DATA_START, ExtentStore, SLOT_BYTES};
+    use amafu_disk_service::placement::{FetchedExtent, PeerError, Peers, PlacementCache, PlacementSource};
+    use amafu_domain::NodeName;
+    use amafu_domain::durability::Durability;
+    use amafu_domain::kinds::block_device::DiskId;
+    use amafu_domain::kinds::storage_placement::{PlacedDisk, Revocation, StoragePlacementSpecification};
+    use bytes::Bytes;
+
+    const GROUPS: u32 = 4;
+
+    fn disk(number: u128) -> DiskId {
+        DiskId(uuid::Uuid::from_u128(number))
+    }
+
+    fn outcome(answer: Answer<()>) -> Outcome {
+        match answer {
+            Ok(()) => Outcome::Done,
+            Err(refusal) => Outcome::Refused(refusal),
+        }
+    }
+
+    #[derive(Default)]
+    struct SharedPlacement {
+        placement: Mutex<Option<StoragePlacementSpecification>>,
+    }
+
+    impl SharedPlacement {
+        fn get(&self) -> StoragePlacementSpecification {
+            self.placement.lock().unwrap_or_else(PoisonError::into_inner).clone().unwrap()
+        }
+
+        fn set(&self, placement: StoragePlacementSpecification) {
+            *self.placement.lock().unwrap_or_else(PoisonError::into_inner) = Some(placement);
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl PlacementSource for SharedPlacement {
+        async fn read(&self) -> Result<StoragePlacementSpecification, String> {
+            Ok(self.get())
+        }
+
+        async fn promote(&self, group: u32, disk: DiskId, epoch: u64) -> Result<(), String> {
+            let mut placement = self.get();
+            let index = usize::try_from(group).unwrap();
+            if placement.groups[index].epoch != epoch {
+                return Err(String::from("the group moved on"));
+            }
+            placement.groups[index] =
+                membership::promote(&placement.groups[index], disk).ok_or("not recovering")?;
+            self.set(placement);
+            Ok(())
+        }
+    }
+
+    #[derive(Default)]
+    struct LocalPeers {
+        services: Mutex<BTreeMap<DiskId, Arc<DiskService>>>,
+        down: Mutex<BTreeSet<DiskId>>,
+    }
+
+    impl LocalPeers {
+        fn service(&self, disk: DiskId) -> Result<Arc<DiskService>, PeerError> {
+            if self.down.lock().unwrap_or_else(PoisonError::into_inner).contains(&disk) {
+                return Err(PeerError(format!("{disk} is down")));
+            }
+            self.services
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(&disk)
+                .cloned()
+                .ok_or_else(|| PeerError(format!("{disk} is unknown")))
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl Peers for LocalPeers {
+        async fn replicate(
+            &self,
+            to: DiskId,
+            request: &ReplicatedWrite,
+            data: Bytes,
+        ) -> Result<Outcome, PeerError> {
+            Ok(outcome(self.service(to)?.replicate(request.clone(), data).await))
+        }
+
+        async fn put_whole(
+            &self,
+            to: DiskId,
+            request: &WholeExtent,
+            data: Bytes,
+        ) -> Result<Outcome, PeerError> {
+            Ok(outcome(self.service(to)?.put_whole(request.clone(), data).await))
+        }
+
+        async fn fetch_whole(
+            &self,
+            from: DiskId,
+            request: &FetchExtent,
+        ) -> Result<Option<FetchedExtent>, PeerError> {
+            self.service(from)?
+                .fetch_whole(request.clone())
+                .await
+                .map_err(|refusal| PeerError(refusal.to_string()))
+        }
+
+        async fn inventory(
+            &self,
+            of: DiskId,
+            request: &GroupInventory,
+        ) -> Result<Vec<InventoryEntry>, PeerError> {
+            self.service(of)?
+                .inventory(request.clone())
+                .await
+                .map_err(|refusal| PeerError(refusal.to_string()))
+        }
+
+        async fn delete(&self, on: DiskId, request: &DeleteExtents) -> Result<Outcome, PeerError> {
+            Ok(outcome(self.service(on)?.delete(request.clone()).await))
+        }
+
+        async fn adopt(&self, on: DiskId, request: &Adopt) -> Result<Outcome, PeerError> {
+            Ok(outcome(self.service(on)?.adopt(request.clone()).await))
+        }
+    }
+
+    struct Cluster {
+        placement: Arc<SharedPlacement>,
+        peers: Arc<LocalPeers>,
+        disks: Vec<tempfile::NamedTempFile>,
+        client: NodeName,
+    }
+
+    impl Cluster {
+        async fn of_three() -> Self {
+            let placement = Arc::new(SharedPlacement::default());
+            let peers = Arc::new(LocalPeers::default());
+            let members = [disk(1), disk(2), disk(3)];
+            let disks: BTreeMap<DiskId, PlacedDisk> = members
+                .iter()
+                .zip(1..)
+                .map(|(disk, number)| {
+                    let placed = PlacedDisk {
+                        device: amafu_domain::ObjectName::new(format!("disk-{number}")).unwrap(),
+                        node: NodeName::new(format!("node-{number}")).unwrap(),
+                        failure_domain: format!("node-{number}"),
+                        weight: 1,
+                        address: None,
+                        is_reachable: true,
+                    };
+                    (*disk, placed)
+                })
+                .collect();
+            placement.set(StoragePlacementSpecification {
+                durability: Durability::default(),
+                disks,
+                groups: (0..GROUPS).map(|_| membership::initial(&members)).collect(),
+                revoked_nodes: BTreeMap::new(),
+            });
+            let mut files = Vec::new();
+            for (number, member) in (1..).zip(members) {
+                let file = tempfile::NamedTempFile::new().unwrap();
+                file.as_file().set_len(DATA_START + 16 * SLOT_BYTES).unwrap();
+                let cache = Arc::new(PlacementCache::new(Arc::clone(&placement) as Arc<dyn PlacementSource>));
+                cache.refresh().await.unwrap();
+                let service = DiskService::new(
+                    member,
+                    NodeName::new(format!("node-{number}")).unwrap(),
+                    Arc::new(ExtentStore::open(file.path()).unwrap()),
+                    cache,
+                    Arc::clone(&peers) as Arc<dyn Peers>,
+                );
+                peers.services.lock().unwrap().insert(member, Arc::new(service));
+                files.push(file);
+            }
+            Self { placement, peers, disks: files, client: NodeName::new("node-9").unwrap() }
+        }
+
+        fn service(&self, disk: DiskId) -> Arc<DiskService> {
+            self.peers.services.lock().unwrap()[&disk].clone()
+        }
+
+        fn take_down(&self, disk: DiskId) {
+            self.peers.down.lock().unwrap().insert(disk);
+        }
+
+        fn bring_back(&self, disk: DiskId) {
+            self.peers.down.lock().unwrap().remove(&disk);
+        }
+
+        fn reconcile(&self) {
+            let mut placement = self.placement.get();
+            let down = self.peers.down.lock().unwrap().clone();
+            let reachable: BTreeSet<DiskId> =
+                placement.disks.keys().filter(|disk| !down.contains(disk)).copied().collect();
+            let wanted: Vec<DiskId> = placement.disks.keys().copied().collect();
+            for group in &mut placement.groups {
+                let view =
+                    GroupView { wanted: &wanted, pieces: 3, reachable: &reachable, may_add_members: true };
+                *group = membership::next(group, &view);
+            }
+            self.placement.set(placement);
+        }
+
+        fn primary_of(&self, extent: ExtentAddress) -> (u32, u64, DiskId) {
+            let placement = self.placement.get();
+            let group = extent.group(GROUPS);
+            let members = placement.group(group).unwrap();
+            (group, members.epoch, members.primary().unwrap())
+        }
+
+        async fn write(&self, extent: ExtentAddress, byte: u8) -> Answer<()> {
+            let (group, epoch, primary) = self.primary_of(extent);
+            let request =
+                ClientWrite { stamp: Stamp { group, epoch, client: self.client.clone() }, extent, offset: 0 };
+            self.service(primary).client_write(request, Bytes::from(vec![byte; 4096])).await
+        }
+
+        async fn read(&self, extent: ExtentAddress) -> Answer<Vec<u8>> {
+            let (group, epoch, primary) = self.primary_of(extent);
+            let stamp = Stamp { group, epoch, client: self.client.clone() };
+            let request = ClientRead { stamp, extent, offset: 0, length: BLOCK_BYTES };
+            Ok(self.service(primary).client_read(request).await?.to_vec())
+        }
+
+        fn version_on(&self, disk: DiskId, extent: ExtentAddress) -> Option<u64> {
+            let index = usize::try_from(disk.0.as_u128() - 1).unwrap();
+            ExtentStore::open(self.disks[index].path()).unwrap().version(extent)
+        }
+    }
+
+    fn extent(index: u64) -> ExtentAddress {
+        ExtentAddress { volume: uuid::Uuid::from_u128(77), index }
+    }
+
+    #[tokio::test]
+    async fn a_write_lands_on_every_copy_and_reads_back_from_the_primary() {
+        let cluster = Cluster::of_three().await;
+        cluster.write(extent(0), 5).await.unwrap();
+        assert_eq!(cluster.read(extent(0)).await.unwrap(), vec![5; 4096]);
+        for member in [disk(1), disk(2), disk(3)] {
+            assert_eq!(cluster.version_on(member, extent(0)), Some(1), "{member}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_write_waits_for_every_active_copy_until_the_placement_moves_on() {
+        let cluster = Cluster::of_three().await;
+        let (_, _, primary) = cluster.primary_of(extent(1));
+        let secondary = [disk(1), disk(2), disk(3)].into_iter().find(|disk| *disk != primary).unwrap();
+        cluster.take_down(secondary);
+        assert!(cluster.write(extent(1), 1).await.is_err());
+        cluster.reconcile();
+        cluster.write(extent(1), 2).await.unwrap();
+        assert_eq!(cluster.read(extent(1)).await.unwrap(), vec![2; 4096]);
+    }
+
+    #[tokio::test]
+    async fn when_the_primary_dies_the_next_one_seals_its_epoch_and_keeps_every_acknowledged_write() {
+        let cluster = Cluster::of_three().await;
+        cluster.write(extent(2), 7).await.unwrap();
+        let (_, old_epoch, old_primary) = cluster.primary_of(extent(2));
+        cluster.take_down(old_primary);
+        cluster.reconcile();
+        let (_, new_epoch, new_primary) = cluster.primary_of(extent(2));
+        assert_ne!(new_primary, old_primary);
+        assert!(new_epoch > old_epoch);
+        assert_eq!(cluster.read(extent(2)).await.unwrap(), vec![7; 4096]);
+        cluster.write(extent(2), 8).await.unwrap();
+        assert_eq!(cluster.read(extent(2)).await.unwrap(), vec![8; 4096]);
+    }
+
+    #[tokio::test]
+    async fn a_returning_copy_is_brought_up_to_date_then_promoted() {
+        let cluster = Cluster::of_three().await;
+        let (_, _, primary) = cluster.primary_of(extent(3));
+        let lagging = [disk(1), disk(2), disk(3)].into_iter().find(|disk| *disk != primary).unwrap();
+        cluster.take_down(lagging);
+        cluster.reconcile();
+        for round in 0..3 {
+            cluster.write(extent(3), round).await.unwrap();
+        }
+        cluster.bring_back(lagging);
+        cluster.reconcile();
+        for _ in 0..3 {
+            for member in [disk(1), disk(2), disk(3)] {
+                cluster.service(member).look_after_groups().await;
+            }
+        }
+        let placement = cluster.placement.get();
+        let group = placement.group(extent(3).group(GROUPS)).unwrap();
+        assert_eq!(group.active_members().count(), 3);
+        assert_eq!(cluster.version_on(lagging, extent(3)), cluster.version_on(primary, extent(3)));
+    }
+
+    #[tokio::test]
+    async fn a_damaged_block_is_repaired_from_another_copy_when_it_is_read() {
+        let cluster = Cluster::of_three().await;
+        cluster.write(extent(4), 9).await.unwrap();
+        let (_, _, primary) = cluster.primary_of(extent(4));
+        let index = usize::try_from(primary.0.as_u128() - 1).unwrap();
+        cluster.disks[index].as_file().write_all_at(&[0xee; 16], DATA_START + 8192 + 10).unwrap();
+        assert_eq!(cluster.read(extent(4)).await.unwrap(), vec![9; 4096]);
+    }
+
+    #[tokio::test]
+    async fn a_fenced_node_cannot_write() {
+        let cluster = Cluster::of_three().await;
+        let mut placement = cluster.placement.get();
+        placement
+            .revoked_nodes
+            .insert(cluster.client.clone(), Revocation { at: time::OffsetDateTime::UNIX_EPOCH });
+        cluster.placement.set(placement);
+        for member in [disk(1), disk(2), disk(3)] {
+            cluster.service(member).look_after_groups().await;
+        }
+        let refused = loop {
+            match cluster.write(extent(5), 1).await {
+                Err(refusal @ Refusal::Revoked { .. }) => break refusal,
+                Err(_) | Ok(()) => tokio::time::sleep(Duration::from_millis(50)).await,
+            }
+        };
+        assert!(matches!(refused, Refusal::Revoked { .. }));
+    }
+}

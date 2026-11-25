@@ -35,6 +35,8 @@ pub enum Refusal {
     Sealing { epoch: u64 },
     #[error("the extent is at version {have} here, so the write needs the whole extent")]
     Stale { have: u64 },
+    #[error("the disk failed: {reason}")]
+    Failed { reason: String },
 }
 
 impl Refusal {
@@ -87,6 +89,15 @@ pub fn check_replication(view: &DiskView<'_>, stamp: &Stamp, sender: DiskId) -> 
         return Err(Refusal::NotPrimary { group: stamp.group });
     }
     group.role_of(view.me).ok_or(Refusal::NotMember { group: stamp.group })
+}
+
+pub fn check_member_request(view: &DiskView<'_>, stamp: &Stamp, sender: DiskId) -> Result<(), Refusal> {
+    check_epoch(view, stamp)?;
+    let group = view.placement.group(stamp.group).ok_or(Refusal::UnknownGroup { group: stamp.group })?;
+    if group.role_of(sender).is_none() || group.role_of(view.me).is_none() {
+        return Err(Refusal::NotMember { group: stamp.group });
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -160,6 +171,16 @@ mod tests {
         assert_eq!(
             check_client_request(&view(1, &placement), &stamp(7), true),
             Err(Refusal::Revoked { node })
+        );
+    }
+
+    #[test]
+    fn any_member_may_ask_another_for_an_extent_but_strangers_may_not() {
+        let placement = placement();
+        assert_eq!(check_member_request(&view(1, &placement), &stamp(7), disk(3)), Ok(()));
+        assert_eq!(
+            check_member_request(&view(1, &placement), &stamp(7), disk(4)),
+            Err(Refusal::NotMember { group: 0 })
         );
     }
 

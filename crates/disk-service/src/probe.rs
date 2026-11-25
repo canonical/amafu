@@ -1,0 +1,314 @@
+use std::fs::File;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+
+use crate::label::{self, DiskLabel};
+
+const SKIPPED_PREFIXES: [&str; 11] =
+    ["loop", "ram", "zram", "dm-", "md", "nbd", "ublk", "sr", "fd", "rbd", "zd"];
+const PREFERRED_STABLE_NAMES: [&str; 6] = ["wwn-", "nvme-eui", "nvme-", "scsi-", "ata-", "virtio-"];
+const SIGNATURE_BYTES: usize = 72 * 1024;
+const SECTOR_BYTES: u64 = 512;
+const SMALLEST_USEFUL_BYTES: u64 = 1024 * 1024 * 1024;
+
+#[derive(Debug, Clone)]
+pub struct SystemPaths {
+    pub sys_block: PathBuf,
+    pub by_id: PathBuf,
+    pub mounts: PathBuf,
+    pub dev: PathBuf,
+}
+
+impl Default for SystemPaths {
+    fn default() -> Self {
+        Self {
+            sys_block: PathBuf::from("/sys/block"),
+            by_id: PathBuf::from("/dev/disk/by-id"),
+            mounts: PathBuf::from("/proc/self/mounts"),
+            dev: PathBuf::from("/dev"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Availability {
+    Available,
+    Unavailable { reason: String },
+    Labelled(DiskLabel),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProbedDevice {
+    pub kernel_name: String,
+    pub stable_path: String,
+    pub size_bytes: u64,
+    pub model: String,
+    pub serial: String,
+    pub is_rotational: bool,
+    pub availability: Availability,
+}
+
+fn read_trimmed(path: &Path) -> String {
+    std::fs::read_to_string(path).map(|text| text.trim().to_owned()).unwrap_or_default()
+}
+
+fn is_skipped(name: &str) -> bool {
+    SKIPPED_PREFIXES.iter().any(|prefix| name.starts_with(prefix))
+}
+
+fn is_network_attached(device: &Path) -> bool {
+    let transport = read_trimmed(&device.join("device/transport"));
+    !transport.is_empty() && transport != "pcie"
+}
+
+fn stable_name(by_id: &Path, kernel_name: &str) -> Option<String> {
+    let mut names: Vec<String> = std::fs::read_dir(by_id)
+        .ok()?
+        .flatten()
+        .filter(|entry| {
+            std::fs::read_link(entry.path())
+                .is_ok_and(|target| target.file_name().is_some_and(|name| name == kernel_name))
+        })
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort_by_key(|name| {
+        PREFERRED_STABLE_NAMES.iter().position(|prefix| name.starts_with(prefix)).unwrap_or(usize::MAX)
+    });
+    names.into_iter().next().map(|name| by_id.join(name).to_string_lossy().into_owned())
+}
+
+fn has_partitions(device: &Path, kernel_name: &str) -> bool {
+    std::fs::read_dir(device).into_iter().flatten().flatten().any(|entry| {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        name.len() > kernel_name.len() && name.starts_with(kernel_name)
+    })
+}
+
+fn holders(device: &Path) -> Vec<String> {
+    std::fs::read_dir(device.join("holders"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect()
+}
+
+fn is_mounted(mounts: &str, kernel_name: &str) -> bool {
+    let device = format!("/dev/{kernel_name}");
+    mounts
+        .lines()
+        .any(|line| line.split_whitespace().next().is_some_and(|source| source.starts_with(&device)))
+}
+
+fn bytes_at(block: &[u8], offset: usize, expected: &[u8]) -> bool {
+    block.get(offset..offset + expected.len()) == Some(expected)
+}
+
+#[must_use]
+pub fn signature(block: &[u8]) -> Option<&'static str> {
+    let signatures: [(usize, &[u8], &'static str); 8] = [
+        (512, b"EFI PART", "GPT partition table"),
+        (1080, &[0x53, 0xef], "ext filesystem"),
+        (0, b"XFSB", "XFS filesystem"),
+        (0x10040, b"_BHRfS_M", "Btrfs filesystem"),
+        (536, b"LVM2 001", "LVM physical volume"),
+        (4086, b"SWAPSPACE2", "swap area"),
+        (0x8001, b"CD001", "ISO 9660 image"),
+        (510, &[0x55, 0xaa], "MBR partition table"),
+    ];
+    signatures
+        .iter()
+        .find(|(offset, expected, _)| bytes_at(block, *offset, expected))
+        .map(|(_, _, kind)| *kind)
+}
+
+fn first_bytes(device: &Path) -> std::io::Result<Vec<u8>> {
+    let mut block = Vec::with_capacity(SIGNATURE_BYTES);
+    File::open(device)?.take(SIGNATURE_BYTES as u64).read_to_end(&mut block)?;
+    Ok(block)
+}
+
+fn availability(
+    paths: &SystemPaths,
+    device: &Path,
+    kernel_name: &str,
+    size_bytes: u64,
+    mounts: &str,
+) -> Availability {
+    let unavailable = |reason: String| Availability::Unavailable { reason };
+    if size_bytes < SMALLEST_USEFUL_BYTES {
+        return unavailable(String::from("it is smaller than 1 GiB"));
+    }
+    if has_partitions(device, kernel_name) {
+        return unavailable(String::from("it has partitions"));
+    }
+    if let Some(holder) = holders(device).into_iter().next() {
+        return unavailable(format!("it is in use by {holder}"));
+    }
+    if is_mounted(mounts, kernel_name) {
+        return unavailable(String::from("it is mounted"));
+    }
+    let block = match first_bytes(&paths.dev.join(kernel_name)) {
+        Ok(block) => block,
+        Err(error) => return unavailable(format!("it cannot be read: {error}")),
+    };
+    if label::has_label(&block) {
+        return match label::decode(&block) {
+            Ok(found) => Availability::Labelled(found),
+            Err(_) => unavailable(String::from("it has a damaged Amafu label")),
+        };
+    }
+    match signature(&block) {
+        Some(kind) => unavailable(format!("it holds a {kind}")),
+        None => Availability::Available,
+    }
+}
+
+fn probe_device(paths: &SystemPaths, kernel_name: &str, mounts: &str) -> Option<ProbedDevice> {
+    let device = paths.sys_block.join(kernel_name);
+    if is_skipped(kernel_name)
+        || read_trimmed(&device.join("removable")) == "1"
+        || is_network_attached(&device)
+    {
+        return None;
+    }
+    let stable_path = stable_name(&paths.by_id, kernel_name)?;
+    let size_bytes = read_trimmed(&device.join("size")).parse::<u64>().ok()? * SECTOR_BYTES;
+    Some(ProbedDevice {
+        kernel_name: kernel_name.to_owned(),
+        stable_path,
+        size_bytes,
+        model: read_trimmed(&device.join("device/model")),
+        serial: read_trimmed(&device.join("device/serial")),
+        is_rotational: read_trimmed(&device.join("queue/rotational")) == "1",
+        availability: availability(paths, &device, kernel_name, size_bytes, mounts),
+    })
+}
+
+pub fn probe(paths: &SystemPaths) -> std::io::Result<Vec<ProbedDevice>> {
+    let mounts = std::fs::read_to_string(&paths.mounts).unwrap_or_default();
+    let mut devices: Vec<ProbedDevice> = std::fs::read_dir(&paths.sys_block)?
+        .flatten()
+        .filter_map(|entry| probe_device(paths, &entry.file_name().to_string_lossy(), &mounts))
+        .collect();
+    devices.sort_by(|left, right| left.stable_path.cmp(&right.stable_path));
+    Ok(devices)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::symlink;
+
+    use amafu_domain::{ObjectId, ObjectName};
+
+    use super::*;
+
+    struct FakeSystem {
+        root: tempfile::TempDir,
+    }
+
+    impl FakeSystem {
+        fn new() -> Self {
+            let root = tempfile::tempdir().unwrap();
+            for directory in ["sys/block", "dev/disk/by-id", "proc"] {
+                std::fs::create_dir_all(root.path().join(directory)).unwrap();
+            }
+            std::fs::write(root.path().join("proc/mounts"), "").unwrap();
+            Self { root }
+        }
+
+        fn paths(&self) -> SystemPaths {
+            SystemPaths {
+                sys_block: self.root.path().join("sys/block"),
+                by_id: self.root.path().join("dev/disk/by-id"),
+                mounts: self.root.path().join("proc/mounts"),
+                dev: self.root.path().join("dev"),
+            }
+        }
+
+        fn disk(&self, name: &str, stable_name: &str, gigabytes: u64, first_bytes: &[u8]) {
+            let device = self.root.path().join("sys/block").join(name);
+            std::fs::create_dir_all(device.join("device")).unwrap();
+            std::fs::create_dir_all(device.join("queue")).unwrap();
+            std::fs::create_dir_all(device.join("holders")).unwrap();
+            std::fs::write(device.join("size"), (gigabytes * 1024 * 1024 * 2).to_string()).unwrap();
+            std::fs::write(device.join("removable"), "0").unwrap();
+            std::fs::write(device.join("queue/rotational"), "0").unwrap();
+            std::fs::write(device.join("device/model"), "QEMU HARDDISK  \n").unwrap();
+            let mut contents = first_bytes.to_vec();
+            contents.resize(SIGNATURE_BYTES, 0);
+            std::fs::write(self.root.path().join("dev").join(name), contents).unwrap();
+            symlink(format!("../../{name}"), self.root.path().join("dev/disk/by-id").join(stable_name))
+                .unwrap();
+        }
+    }
+
+    fn availability_of(system: &FakeSystem, name: &str) -> Availability {
+        probe(&system.paths())
+            .unwrap()
+            .into_iter()
+            .find(|device| device.kernel_name == name)
+            .unwrap()
+            .availability
+    }
+
+    #[test]
+    fn a_blank_disk_is_offered_under_its_stable_name() {
+        let system = FakeSystem::new();
+        system.disk("sdb", "scsi-0QEMU_QEMU_HARDDISK_lxd_storage-1", 20, &[]);
+        let devices = probe(&system.paths()).unwrap();
+        assert_eq!(devices.len(), 1);
+        assert!(devices[0].stable_path.ends_with("/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_lxd_storage-1"));
+        assert_eq!(devices[0].size_bytes, 20 * 1024 * 1024 * 1024);
+        assert_eq!(devices[0].model, "QEMU HARDDISK");
+        assert_eq!(devices[0].availability, Availability::Available);
+    }
+
+    #[test]
+    fn a_disk_with_data_on_it_is_never_offered() {
+        let system = FakeSystem::new();
+        let mut ext4 = vec![0_u8; 2048];
+        ext4[1080] = 0x53;
+        ext4[1081] = 0xef;
+        system.disk("sdc", "scsi-old-data", 20, &ext4);
+        assert_eq!(
+            availability_of(&system, "sdc"),
+            Availability::Unavailable { reason: String::from("it holds a ext filesystem") }
+        );
+    }
+
+    #[test]
+    fn a_disk_with_partitions_or_too_small_is_explained() {
+        let system = FakeSystem::new();
+        system.disk("sda", "scsi-boot", 20, &[]);
+        std::fs::create_dir_all(system.root.path().join("sys/block/sda/sda1")).unwrap();
+        system.disk("sdd", "scsi-tiny", 0, &[]);
+        assert_eq!(
+            availability_of(&system, "sda"),
+            Availability::Unavailable { reason: String::from("it has partitions") }
+        );
+        assert_eq!(
+            availability_of(&system, "sdd"),
+            Availability::Unavailable { reason: String::from("it is smaller than 1 GiB") }
+        );
+    }
+
+    #[test]
+    fn a_disk_amafu_already_owns_is_recognised_by_its_label() {
+        let system = FakeSystem::new();
+        let owned =
+            DiskLabel::new(ObjectName::new("pool").unwrap(), ObjectId::from_uuid(uuid::Uuid::from_u128(1)));
+        system.disk("sde", "scsi-owned", 20, &label::encode(&owned));
+        assert_eq!(availability_of(&system, "sde"), Availability::Labelled(owned));
+    }
+
+    #[test]
+    fn virtual_devices_and_disks_without_a_stable_name_are_left_out() {
+        let system = FakeSystem::new();
+        system.disk("loop0", "loop-thing", 20, &[]);
+        std::fs::create_dir_all(system.root.path().join("sys/block/sdz")).unwrap();
+        std::fs::write(system.root.path().join("sys/block/sdz/size"), "41943040").unwrap();
+        assert_eq!(probe(&system.paths()).unwrap(), Vec::new());
+    }
+}

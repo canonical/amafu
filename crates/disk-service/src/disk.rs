@@ -1,0 +1,395 @@
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use amafu_blockstore::ExtentAddress;
+use amafu_blockstore::protocol::{
+    Adopt, ClientRead, ClientWrite, DeleteExtents, FetchExtent, GroupInventory, InventoryEntry, Outcome,
+    ReplicatedWrite, WholeExtent,
+};
+use amafu_blockstore::recovery::{ExtentVersions, differences};
+use amafu_blockstore::rules::{
+    DiskView, Refusal, Stamp, check_client_request, check_member_request, check_replication,
+};
+use amafu_blockstore::versions::{Replicated, next_version, on_replicated_write};
+use amafu_domain::NodeName;
+use amafu_domain::kinds::block_device::DiskId;
+use amafu_domain::kinds::storage_placement::{MemberRole, PlacementGroup, StoragePlacementSpecification};
+use bytes::Bytes;
+use futures::future::join_all;
+use uuid::Uuid;
+
+use crate::extents::{ExtentError, ExtentStore};
+use crate::locks::{Gates, KeyedLocks};
+use crate::placement::{FetchedExtent, PeerError, Peers, PlacementCache};
+
+pub type Answer<T> = Result<T, Refusal>;
+
+const ADOPTION_ATTEMPTS: u32 = 15;
+const ADOPTION_PAUSE: Duration = Duration::from_millis(200);
+
+type Placement = Arc<StoragePlacementSpecification>;
+
+fn failed(reason: impl std::fmt::Display) -> Refusal {
+    Refusal::Failed { reason: reason.to_string() }
+}
+
+fn unreachable_peer(error: PeerError) -> Refusal {
+    failed(error)
+}
+
+fn done(outcome: Outcome) -> Answer<()> {
+    match outcome {
+        Outcome::Done => Ok(()),
+        Outcome::Refused(refusal) => Err(refusal),
+    }
+}
+
+pub struct DiskService {
+    me: DiskId,
+    node: NodeName,
+    extents: Arc<ExtentStore>,
+    placement: Arc<PlacementCache>,
+    peers: Arc<dyn Peers>,
+    sealed: Mutex<BTreeMap<u32, u64>>,
+    extent_locks: KeyedLocks<ExtentAddress>,
+    gates: Gates<u32>,
+}
+
+impl DiskService {
+    #[must_use]
+    pub fn new(
+        me: DiskId,
+        node: NodeName,
+        extents: Arc<ExtentStore>,
+        placement: Arc<PlacementCache>,
+        peers: Arc<dyn Peers>,
+    ) -> Self {
+        Self {
+            me,
+            node,
+            extents,
+            placement,
+            peers,
+            sealed: Mutex::default(),
+            extent_locks: KeyedLocks::default(),
+            gates: Gates::default(),
+        }
+    }
+
+    #[must_use]
+    pub fn disk(&self) -> DiskId {
+        self.me
+    }
+
+    #[must_use]
+    pub fn usage(&self) -> (u64, u64) {
+        self.extents.usage()
+    }
+
+    async fn blocking<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&ExtentStore) -> Result<T, ExtentError> + Send + 'static,
+    ) -> Result<T, ExtentError> {
+        let extents = Arc::clone(&self.extents);
+        tokio::task::spawn_blocking(move || work(&extents)).await.map_err(std::io::Error::other)?
+    }
+
+    async fn on_disk<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&ExtentStore) -> Result<T, ExtentError> + Send + 'static,
+    ) -> Answer<T> {
+        self.blocking(work).await.map_err(failed)
+    }
+
+    fn is_sealed(&self, group: u32, epoch: u64) -> bool {
+        self.sealed.lock().unwrap_or_else(PoisonError::into_inner).get(&group) == Some(&epoch)
+    }
+
+    fn stamp(&self, group: u32, epoch: u64) -> Stamp {
+        Stamp { group, epoch, client: self.node.clone() }
+    }
+
+    async fn checked<T>(&self, check: impl Fn(&DiskView<'_>) -> Answer<T>) -> Answer<(Placement, T)> {
+        for attempt in 0..2 {
+            let Some((placement, age)) = self.placement.current() else {
+                self.placement.refresh().await.map_err(failed)?;
+                continue;
+            };
+            let view = DiskView { me: self.me, placement: &placement, placement_age: age };
+            match check(&view) {
+                Ok(value) => return Ok((placement, value)),
+                Err(Refusal::UnseenEpoch { .. } | Refusal::PlacementExpired) if attempt == 0 => {
+                    self.placement.refresh().await.map_err(failed)?;
+                }
+                Err(refusal) => return Err(refusal),
+            }
+        }
+        Err(Refusal::PlacementExpired)
+    }
+
+    async fn as_primary(&self, stamp: &Stamp) -> Answer<Placement> {
+        let check = |view: &DiskView<'_>| check_client_request(view, stamp, true);
+        let (placement, ()) = self.checked(check).await?;
+        if !self.is_sealed(stamp.group, stamp.epoch) {
+            self.seal(&placement, stamp.group, stamp.epoch).await?;
+        }
+        Ok(placement)
+    }
+
+    async fn seal(&self, placement: &StoragePlacementSpecification, group: u32, epoch: u64) -> Answer<()> {
+        let members = placement.group(group).ok_or(Refusal::UnknownGroup { group })?;
+        let others = members.active_members().filter(|disk| *disk != self.me);
+        let adoptions = others.map(|member| async move {
+            self.peers.adopt(member, &Adopt { group, epoch }).await.map_err(unreachable_peer).and_then(done)
+        });
+        for adoption in join_all(adoptions).await {
+            adoption?;
+        }
+        self.sealed.lock().unwrap_or_else(PoisonError::into_inner).insert(group, epoch);
+        Ok(())
+    }
+
+    async fn send_whole(&self, to: DiskId, stamp: &Stamp, extent: ExtentAddress) -> Answer<()> {
+        let Some((version, data)) = self.on_disk(move |extents| extents.whole(extent)).await? else {
+            return Ok(());
+        };
+        let request = WholeExtent { stamp: stamp.clone(), sender: self.me, extent, version };
+        self.peers.put_whole(to, &request, Bytes::from(data)).await.map_err(unreachable_peer).and_then(done)
+    }
+
+    async fn replicate_to(&self, to: DiskId, request: &ReplicatedWrite, data: Bytes) -> Answer<()> {
+        match self.peers.replicate(to, request, data).await.map_err(unreachable_peer)? {
+            Outcome::Done => Ok(()),
+            Outcome::Refused(Refusal::Stale { .. }) => {
+                self.send_whole(to, &request.stamp, request.extent).await
+            }
+            Outcome::Refused(refusal) => Err(refusal),
+        }
+    }
+
+    pub async fn client_write(&self, request: ClientWrite, data: Bytes) -> Answer<()> {
+        let _gate = self.gates.pass(&request.stamp.group).await;
+        let placement = self.as_primary(&request.stamp).await?;
+        let group = placement
+            .group(request.stamp.group)
+            .ok_or(Refusal::UnknownGroup { group: request.stamp.group })?;
+        let _extent = self.extent_locks.lock(&request.extent).await;
+        let version = next_version(self.extents.version(request.extent));
+        let (extent, offset, written) = (request.extent, request.offset, data.clone());
+        self.on_disk(move |extents| extents.write(extent, offset, &written, version)).await?;
+        let replicated = ReplicatedWrite {
+            stamp: self.stamp(request.stamp.group, request.stamp.epoch),
+            sender: self.me,
+            extent: request.extent,
+            offset: request.offset,
+            version,
+        };
+        let others = group.members.iter().filter(|member| member.disk != self.me);
+        let copies = others.map(|member| {
+            let (replicated, data) = (&replicated, data.clone());
+            async move { (member.role, self.replicate_to(member.disk, replicated, data).await) }
+        });
+        for (role, copied) in join_all(copies).await {
+            match (role, copied) {
+                (MemberRole::Active, Err(refusal)) => return Err(refusal),
+                (MemberRole::Recovering, Err(refusal)) => {
+                    tracing::debug!(%refusal, "a recovering copy missed a write; recovery will bring it up to date");
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    pub async fn client_read(&self, request: ClientRead) -> Answer<Bytes> {
+        let placement = self.as_primary(&request.stamp).await?;
+        let (extent, offset, length) = (request.extent, request.offset, request.length);
+        match self.blocking(move |extents| extents.read(extent, offset, length)).await {
+            Ok(data) => Ok(Bytes::from(data)),
+            Err(ExtentError::Corrupt { .. }) => {
+                tracing::warn!(?extent, "a damaged extent is repaired from another copy before it is read");
+                self.repair(&placement, request.stamp.group, extent).await?;
+                Ok(Bytes::from(self.on_disk(move |extents| extents.read(extent, offset, length)).await?))
+            }
+            Err(error) => Err(failed(error)),
+        }
+    }
+
+    async fn repair(
+        &self,
+        placement: &StoragePlacementSpecification,
+        group: u32,
+        extent: ExtentAddress,
+    ) -> Answer<()> {
+        let members = placement.group(group).ok_or(Refusal::UnknownGroup { group })?;
+        let request = FetchExtent { stamp: self.stamp(group, members.epoch), sender: self.me, extent };
+        for source in members.active_members().filter(|disk| *disk != self.me) {
+            if let Ok(Some(fetched)) = self.peers.fetch_whole(source, &request).await {
+                let FetchedExtent { version, data } = fetched;
+                return self.on_disk(move |extents| extents.put_whole(extent, version, &data)).await;
+            }
+        }
+        Err(failed("no other copy of the extent could be read"))
+    }
+
+    pub async fn replicate(&self, request: ReplicatedWrite, data: Bytes) -> Answer<()> {
+        self.checked(|view| check_replication(view, &request.stamp, request.sender)).await?;
+        let _extent = self.extent_locks.lock(&request.extent).await;
+        match on_replicated_write(self.extents.version(request.extent), request.version) {
+            Replicated::Apply => {
+                let (extent, offset, version) = (request.extent, request.offset, request.version);
+                self.on_disk(move |extents| extents.write(extent, offset, &data, version)).await
+            }
+            Replicated::AlreadyApplied => Ok(()),
+            Replicated::NeedsWholeExtent { have } => Err(Refusal::Stale { have }),
+        }
+    }
+
+    pub async fn put_whole(&self, request: WholeExtent, data: Bytes) -> Answer<()> {
+        self.checked(|view| check_replication(view, &request.stamp, request.sender)).await?;
+        let _extent = self.extent_locks.lock(&request.extent).await;
+        if self.extents.version(request.extent).is_some_and(|have| have >= request.version) {
+            return Ok(());
+        }
+        let (extent, version) = (request.extent, request.version);
+        self.on_disk(move |extents| extents.put_whole(extent, version, &data)).await
+    }
+
+    pub async fn fetch_whole(&self, request: FetchExtent) -> Answer<Option<FetchedExtent>> {
+        self.checked(|view| check_member_request(view, &request.stamp, request.sender)).await?;
+        let extent = request.extent;
+        let whole = self.on_disk(move |extents| extents.whole(extent)).await?;
+        Ok(whole.map(|(version, data)| FetchedExtent { version, data: Bytes::from(data) }))
+    }
+
+    pub async fn inventory(&self, request: GroupInventory) -> Answer<Vec<InventoryEntry>> {
+        let (placement, _) =
+            self.checked(|view| check_replication(view, &request.stamp, request.sender)).await?;
+        Ok(self
+            .group_versions(placement.groups.len(), request.stamp.group)
+            .into_iter()
+            .map(|(extent, version)| InventoryEntry { extent, version })
+            .collect())
+    }
+
+    fn group_versions(&self, groups: usize, group: u32) -> ExtentVersions {
+        let groups = u32::try_from(groups).unwrap_or(u32::MAX);
+        self.extents.inventory(|extent| extent.group(groups) == group).into_iter().collect()
+    }
+
+    pub async fn delete(&self, request: DeleteExtents) -> Answer<()> {
+        self.checked(|view| check_replication(view, &request.stamp, request.sender)).await?;
+        for extent in request.extents {
+            let _extent = self.extent_locks.lock(&extent).await;
+            self.on_disk(move |extents| extents.delete(extent)).await?;
+        }
+        Ok(())
+    }
+
+    pub async fn adopt(&self, request: Adopt) -> Answer<()> {
+        for _ in 0..ADOPTION_ATTEMPTS {
+            let placement = self.placement.refresh().await.map_err(failed)?;
+            let epoch = placement.group(request.group).map_or(0, |group| group.epoch);
+            if epoch >= request.epoch {
+                return Ok(());
+            }
+            tokio::time::sleep(ADOPTION_PAUSE).await;
+        }
+        Err(Refusal::UnseenEpoch { epoch: request.epoch })
+    }
+
+    pub async fn forget_volume(&self, volume: Uuid) -> Answer<()> {
+        for (extent, _) in self.extents.inventory(|extent| extent.volume == volume) {
+            let _extent = self.extent_locks.lock(&extent).await;
+            self.on_disk(move |extents| extents.delete(extent)).await?;
+        }
+        Ok(())
+    }
+
+    pub async fn look_after_groups(&self) {
+        let Some((placement, _)) = self.placement.current() else {
+            return;
+        };
+        for (number, group) in (0_u32..).zip(&placement.groups) {
+            if group.primary() != Some(self.me) {
+                continue;
+            }
+            if !self.is_sealed(number, group.epoch)
+                && self.seal(&placement, number, group.epoch).await.is_err()
+            {
+                continue;
+            }
+            for member in group.recovering_members().collect::<Vec<_>>() {
+                if let Err(refusal) = self.recover(&placement, number, group, member).await {
+                    tracing::debug!(%refusal, group = number, %member, "recovering a copy did not finish this pass");
+                }
+            }
+        }
+    }
+
+    async fn member_versions(&self, stamp: &Stamp, member: DiskId) -> Answer<ExtentVersions> {
+        let request = GroupInventory { stamp: stamp.clone(), sender: self.me };
+        let entries = self.peers.inventory(member, &request).await.map_err(unreachable_peer)?;
+        Ok(entries.into_iter().map(|entry| (entry.extent, entry.version)).collect())
+    }
+
+    async fn recover(
+        &self,
+        placement: &StoragePlacementSpecification,
+        number: u32,
+        group: &PlacementGroup,
+        member: DiskId,
+    ) -> Answer<()> {
+        let stamp = self.stamp(number, group.epoch);
+        let mine = self.group_versions(placement.groups.len(), number);
+        let theirs = self.member_versions(&stamp, member).await?;
+        let missing = differences(&mine, &theirs);
+        if missing.is_empty() {
+            return self.promote(placement, &stamp, member).await;
+        }
+        for extent in missing.to_copy {
+            let _extent = self.extent_locks.lock(&extent).await;
+            self.send_whole(member, &stamp, extent).await?;
+        }
+        if !missing.to_delete.is_empty() {
+            let request = DeleteExtents { stamp, sender: self.me, extents: missing.to_delete };
+            self.peers.delete(member, &request).await.map_err(unreachable_peer).and_then(done)?;
+        }
+        Ok(())
+    }
+
+    async fn promote(
+        &self,
+        placement: &StoragePlacementSpecification,
+        stamp: &Stamp,
+        member: DiskId,
+    ) -> Answer<()> {
+        let _closed = self.gates.close(&stamp.group).await;
+        let mine = self.group_versions(placement.groups.len(), stamp.group);
+        if differences(&mine, &self.member_versions(stamp, member).await?).is_empty() {
+            self.placement.source().promote(stamp.group, member, stamp.epoch).await.map_err(failed)?;
+            self.placement.refresh().await.map_err(failed)?;
+            tracing::info!(group = stamp.group, %member, "a recovered copy is active again");
+        }
+        Ok(())
+    }
+
+    pub async fn scrub(&self, extent: ExtentAddress) -> Answer<()> {
+        if self.on_disk(move |extents| extents.verify(extent)).await.is_ok() {
+            return Ok(());
+        }
+        let Some((placement, _)) = self.placement.current() else {
+            return Err(Refusal::PlacementExpired);
+        };
+        let number = extent.group(u32::try_from(placement.groups.len()).unwrap_or(u32::MAX));
+        tracing::warn!(?extent, "scrubbing found a damaged extent; repairing it from another copy");
+        let _extent = self.extent_locks.lock(&extent).await;
+        self.repair(&placement, number, extent).await
+    }
+
+    #[must_use]
+    pub fn extents(&self) -> Vec<ExtentAddress> {
+        self.extents.inventory(|_| true).into_iter().map(|(extent, _)| extent).collect()
+    }
+}

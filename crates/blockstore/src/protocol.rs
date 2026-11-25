@@ -42,6 +42,13 @@ pub struct WholeExtent {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FetchExtent {
+    pub stamp: Stamp,
+    pub sender: DiskId,
+    pub extent: ExtentAddress,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GroupInventory {
     pub stamp: Stamp,
     pub sender: DiskId,
@@ -87,4 +94,6 @@ pub mod paths {
     pub const DELETE: &str = "/v1/extents/delete";
     pub const ADOPT: &str = "/v1/groups/adopt";
     pub const FORGET_VOLUME: &str = "/v1/volumes/forget";
+    pub const FETCH: &str = "/v1/extents/fetch";
+    pub const PLACEMENT: &str = "/v1/placement";
 }
