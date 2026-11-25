@@ -6,6 +6,7 @@ use serde_json::Value;
 use crate::access::{ClusterPolicy, ProjectPolicy};
 use crate::change::{Change, ChangeError, apply_change, confirm_removal};
 use crate::kinds::audit_sink::AuditSink;
+use crate::kinds::block_device::BlockDevice;
 use crate::kinds::certificate_revocation::CertificateRevocation;
 use crate::kinds::cluster_address::{ClusterAddress, ClusterAddressCertificate, DashboardSessionKey};
 use crate::kinds::cluster_version::ClusterVersion;
@@ -28,6 +29,7 @@ use crate::kinds::service_account::ServiceAccount;
 use crate::kinds::signing_key::SigningKey;
 use crate::kinds::ssh_key::{SshKey, SshKeyGroup};
 use crate::kinds::storage_backend::StorageBackend;
+use crate::kinds::storage_placement::StoragePlacement;
 use crate::kinds::vm::Vm;
 use crate::kinds::volume::Volume;
 use crate::name::{ObjectName, ProjectName};
@@ -109,11 +111,13 @@ impl KindDescriptor {
 }
 
 #[must_use]
-pub fn kinds() -> [KindDescriptor; 30] {
+pub fn kinds() -> [KindDescriptor; 32] {
     [
         KindDescriptor::of::<Node>(),
         KindDescriptor::of::<NodeLease>(),
         KindDescriptor::of::<StorageBackend>(),
+        KindDescriptor::of::<BlockDevice>(),
+        KindDescriptor::of::<StoragePlacement>(),
         KindDescriptor::of::<ExternalNetwork>(),
         KindDescriptor::of::<CertificateRevocation>(),
         KindDescriptor::of::<ClusterVersion>(),

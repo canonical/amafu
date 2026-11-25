@@ -1,4 +1,5 @@
 pub mod audit_sink;
+pub mod block_device;
 pub mod certificate_revocation;
 pub mod cluster_address;
 pub mod cluster_version;
@@ -23,5 +24,6 @@ pub mod service_account;
 pub mod signing_key;
 pub mod ssh_key;
 pub mod storage_backend;
+pub mod storage_placement;
 pub mod vm;
 pub mod volume;
