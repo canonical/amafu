@@ -61,6 +61,58 @@ fn is_network_attached(device: &Path) -> bool {
     !transport.is_empty() && transport != "pcie"
 }
 
+fn identifier_text(raw: &str) -> String {
+    raw.split_whitespace()
+        .collect::<Vec<_>>()
+        .join("_")
+        .chars()
+        .filter(|character| character.is_ascii_alphanumeric() || "._-".contains(*character))
+        .collect()
+}
+
+fn serial_of(device: &Path) -> String {
+    let serial = read_trimmed(&device.join("device/serial"));
+    if !serial.is_empty() {
+        return serial;
+    }
+    std::fs::read(device.join("device/vpd_pg80"))
+        .ok()
+        .and_then(|page| page.get(4..).map(|serial| String::from_utf8_lossy(serial).trim().to_owned()))
+        .unwrap_or_default()
+}
+
+fn derived_stable_name(device: &Path, kernel_name: &str) -> Option<String> {
+    let wwid = [device.join("device/wwid"), device.join("wwid")]
+        .iter()
+        .map(|path| read_trimmed(path))
+        .find(|wwid| !wwid.is_empty());
+    if let Some(wwid) = wwid {
+        return Some(format!("wwid-{}", identifier_text(&wwid)));
+    }
+    let serial = identifier_text(&serial_of(device));
+    if serial.is_empty() {
+        return None;
+    }
+    let bus = if kernel_name.starts_with("nvme") {
+        "nvme"
+    } else if kernel_name.starts_with("vd") {
+        "virtio"
+    } else {
+        "scsi"
+    };
+    Some(format!("{bus}-{}_{serial}", identifier_text(&read_trimmed(&device.join("device/model")))))
+}
+
+fn link_stable_name(by_id: &Path, device: &Path, kernel_name: &str) -> Option<String> {
+    let name = derived_stable_name(device, kernel_name)?;
+    std::fs::create_dir_all(by_id).ok()?;
+    let link = by_id.join(&name);
+    if !link.exists() {
+        std::os::unix::fs::symlink(format!("../../{kernel_name}"), &link).ok()?;
+    }
+    Some(link.to_string_lossy().into_owned())
+}
+
 fn stable_name(by_id: &Path, kernel_name: &str) -> Option<String> {
     let mut names: Vec<String> = std::fs::read_dir(by_id)
         .ok()?
@@ -173,7 +225,8 @@ fn probe_device(paths: &SystemPaths, kernel_name: &str, mounts: &str) -> Option<
     {
         return None;
     }
-    let stable_path = stable_name(&paths.by_id, kernel_name)?;
+    let stable_path = stable_name(&paths.by_id, kernel_name)
+        .or_else(|| link_stable_name(&paths.by_id, &device, kernel_name))?;
     let size_bytes = read_trimmed(&device.join("size")).parse::<u64>().ok()? * SECTOR_BYTES;
     Some(ProbedDevice {
         kernel_name: kernel_name.to_owned(),
@@ -301,6 +354,25 @@ mod tests {
             DiskLabel::new(ObjectName::new("pool").unwrap(), ObjectId::from_uuid(uuid::Uuid::from_u128(1)));
         system.disk("sde", "scsi-owned", 20, &label::encode(&owned));
         assert_eq!(availability_of(&system, "sde"), Availability::Labelled(owned));
+    }
+
+    #[test]
+    fn a_node_without_udev_links_a_stable_name_from_the_disk_identity() {
+        let system = FakeSystem::new();
+        let device = system.root.path().join("sys/block/sdf");
+        std::fs::create_dir_all(device.join("device")).unwrap();
+        std::fs::write(device.join("size"), (20_u64 * 1024 * 1024 * 2).to_string()).unwrap();
+        std::fs::write(device.join("device/model"), "QEMU HARDDISK   \n").unwrap();
+        std::fs::write(device.join("device/vpd_pg80"), b"\x00\x80\x00\x0blxd_storage").unwrap();
+        std::fs::write(system.root.path().join("dev/sdf"), vec![0_u8; SIGNATURE_BYTES]).unwrap();
+        let devices = probe(&system.paths()).unwrap();
+        assert_eq!(devices.len(), 1);
+        assert!(
+            devices[0].stable_path.ends_with("/dev/disk/by-id/scsi-QEMU_HARDDISK_lxd_storage"),
+            "{}",
+            devices[0].stable_path
+        );
+        assert!(std::fs::read_link(&devices[0].stable_path).is_ok());
     }
 
     #[test]

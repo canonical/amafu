@@ -294,9 +294,8 @@ impl NodeSlice {
                         .iter()
                         .all(|cached| cached == self.node.as_str())
             }
-            "NetworkEndpoint" => names_node(current, "/specification/node", &self.node),
+            "NetworkEndpoint" | "BlockDevice" => names_node(current, "/specification/node", &self.node),
             "GuestInventory" => self.owns_inventory(current),
-            "BlockDevice" => names_node(current, "/specification/node", &self.node),
             _ => false,
         }
     }

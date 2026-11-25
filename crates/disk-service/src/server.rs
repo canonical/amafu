@@ -99,18 +99,31 @@ fn outcome(answer: Answer<()>) -> Response {
     }
 }
 
-fn forbidden(reason: impl Into<String>) -> Response {
-    (StatusCode::FORBIDDEN, reason.into()).into_response()
+pub struct Rejection {
+    status: StatusCode,
+    reason: String,
 }
 
-fn request<T: DeserializeOwned>(headers: &HeaderMap) -> Result<T, Response> {
+impl IntoResponse for Rejection {
+    fn into_response(self) -> Response {
+        (self.status, self.reason).into_response()
+    }
+}
+
+fn rejection(status: StatusCode, reason: impl Into<String>) -> Rejection {
+    Rejection { status, reason: reason.into() }
+}
+
+fn forbidden(reason: impl Into<String>) -> Rejection {
+    rejection(StatusCode::FORBIDDEN, reason)
+}
+
+fn request<T: DeserializeOwned>(headers: &HeaderMap) -> Result<T, Rejection> {
     headers
         .get(REQUEST_HEADER)
         .and_then(|value| value.to_str().ok())
         .and_then(|text| serde_json::from_str(text).ok())
-        .ok_or_else(|| {
-            (StatusCode::BAD_REQUEST, "the request header is missing or malformed").into_response()
-        })
+        .ok_or_else(|| rejection(StatusCode::BAD_REQUEST, "the request header is missing or malformed"))
 }
 
 struct Call<T> {
@@ -123,7 +136,7 @@ async fn call<T: DeserializeOwned>(
     state: &ServerState,
     peer: &PeerCertificate,
     headers: &HeaderMap,
-) -> Result<Call<T>, Response> {
+) -> Result<Call<T>, Rejection> {
     let caller = state.authenticator.caller(peer).await.map_err(forbidden)?;
     let disk = headers
         .get(DISK_HEADER)
@@ -131,11 +144,11 @@ async fn call<T: DeserializeOwned>(
         .and_then(|text| text.parse::<uuid::Uuid>().ok())
         .map(DiskId)
         .and_then(|disk| state.registry.disk(disk))
-        .ok_or_else(|| (StatusCode::NOT_FOUND, "this node holds no such disk").into_response())?;
+        .ok_or_else(|| rejection(StatusCode::NOT_FOUND, "this node holds no such disk"))?;
     Ok(Call { caller, disk, request: request(headers)? })
 }
 
-fn from_its_node(call: &Call<impl Sized>, sender: DiskId) -> Result<(), Response> {
+fn from_its_node(call: &Call<impl Sized>, sender: DiskId) -> Result<(), Rejection> {
     if call.disk.node_of(sender).as_ref() == Some(&call.caller.node) {
         Ok(())
     } else {
@@ -151,10 +164,10 @@ async fn client_write(
 ) -> Response {
     let call = match call::<ClientWrite>(&state, &peer, &headers).await {
         Ok(call) => call,
-        Err(response) => return response,
+        Err(rejected) => return rejected.into_response(),
     };
     if call.request.stamp.client != call.caller.node {
-        return forbidden("a node writes only in its own name");
+        return forbidden("a node writes only in its own name").into_response();
     }
     outcome(call.disk.client_write(call.request, body).await)
 }
@@ -166,10 +179,10 @@ async fn client_read(
 ) -> Response {
     let call = match call::<ClientRead>(&state, &peer, &headers).await {
         Ok(call) => call,
-        Err(response) => return response,
+        Err(rejected) => return rejected.into_response(),
     };
     if call.request.stamp.client != call.caller.node {
-        return forbidden("a node reads only in its own name");
+        return forbidden("a node reads only in its own name").into_response();
     }
     match call.disk.client_read(call.request).await {
         Ok(data) => data.into_response(),
@@ -185,10 +198,10 @@ async fn replicate(
 ) -> Response {
     let call = match call::<ReplicatedWrite>(&state, &peer, &headers).await {
         Ok(call) => call,
-        Err(response) => return response,
+        Err(rejected) => return rejected.into_response(),
     };
-    if let Err(response) = from_its_node(&call, call.request.sender) {
-        return response;
+    if let Err(rejected) = from_its_node(&call, call.request.sender) {
+        return rejected.into_response();
     }
     outcome(call.disk.replicate(call.request, body).await)
 }
@@ -201,10 +214,10 @@ async fn put_whole(
 ) -> Response {
     let call = match call::<WholeExtent>(&state, &peer, &headers).await {
         Ok(call) => call,
-        Err(response) => return response,
+        Err(rejected) => return rejected.into_response(),
     };
-    if let Err(response) = from_its_node(&call, call.request.sender) {
-        return response;
+    if let Err(rejected) = from_its_node(&call, call.request.sender) {
+        return rejected.into_response();
     }
     outcome(call.disk.put_whole(call.request, body).await)
 }
@@ -216,10 +229,10 @@ async fn fetch_whole(
 ) -> Response {
     let call = match call::<FetchExtent>(&state, &peer, &headers).await {
         Ok(call) => call,
-        Err(response) => return response,
+        Err(rejected) => return rejected.into_response(),
     };
-    if let Err(response) = from_its_node(&call, call.request.sender) {
-        return response;
+    if let Err(rejected) = from_its_node(&call, call.request.sender) {
+        return rejected.into_response();
     }
     match call.disk.fetch_whole(call.request).await {
         Ok(Some(fetched)) => ([(VERSION_HEADER, fetched.version.to_string())], fetched.data).into_response(),
@@ -235,10 +248,10 @@ async fn inventory(
 ) -> Response {
     let call = match call::<GroupInventory>(&state, &peer, &headers).await {
         Ok(call) => call,
-        Err(response) => return response,
+        Err(rejected) => return rejected.into_response(),
     };
-    if let Err(response) = from_its_node(&call, call.request.sender) {
-        return response;
+    if let Err(rejected) = from_its_node(&call, call.request.sender) {
+        return rejected.into_response();
     }
     match call.disk.inventory(call.request).await {
         Ok(entries) => Json(entries).into_response(),
@@ -253,10 +266,10 @@ async fn delete(
 ) -> Response {
     let call = match call::<DeleteExtents>(&state, &peer, &headers).await {
         Ok(call) => call,
-        Err(response) => return response,
+        Err(rejected) => return rejected.into_response(),
     };
-    if let Err(response) = from_its_node(&call, call.request.sender) {
-        return response;
+    if let Err(rejected) = from_its_node(&call, call.request.sender) {
+        return rejected.into_response();
     }
     outcome(call.disk.delete(call.request).await)
 }
@@ -268,7 +281,7 @@ async fn adopt(
 ) -> Response {
     match call::<Adopt>(&state, &peer, &headers).await {
         Ok(call) => outcome(call.disk.adopt(call.request).await),
-        Err(response) => response,
+        Err(rejected) => rejected.into_response(),
     }
 }
 
@@ -279,10 +292,10 @@ async fn forget_volume(
 ) -> Response {
     let call = match call::<ForgetVolume>(&state, &peer, &headers).await {
         Ok(call) => call,
-        Err(response) => return response,
+        Err(rejected) => return rejected.into_response(),
     };
     if !call.caller.is_core {
-        return forbidden("only core members delete volumes");
+        return forbidden("only core members delete volumes").into_response();
     }
     outcome(call.disk.forget_volume(call.request.volume).await)
 }
@@ -298,11 +311,11 @@ async fn placement(
     headers: HeaderMap,
 ) -> Response {
     if let Err(reason) = state.authenticator.caller(&peer).await {
-        return forbidden(reason);
+        return forbidden(reason).into_response();
     }
     let backend = match request::<PlacementRequest>(&headers) {
         Ok(request) => request.backend,
-        Err(response) => return response,
+        Err(rejected) => return rejected.into_response(),
     };
     let Some(cache) = state.registry.placement(&backend) else {
         return (StatusCode::NOT_FOUND, "this node serves no such backend").into_response();

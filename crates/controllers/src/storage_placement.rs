@@ -234,11 +234,11 @@ pub fn plan_placement(observation: &PlacementObservation) -> Vec<PlacementAction
             specification
         }
     };
-    let status = backend_status(&wanted, &usage(observation, &wanted));
-    if backend.status.distributed.as_ref() != Some(&status) {
+    let capacity = backend_status(&wanted, &usage(observation, &wanted));
+    if backend.status.distributed.as_ref() != Some(&capacity) {
         actions.push(PlacementAction::ReportCapacity {
             observed_generation: backend.metadata.generation,
-            status,
+            status: capacity,
         });
     }
     actions
@@ -433,7 +433,11 @@ mod tests {
         else {
             panic!("the placement must be created");
         };
-        Object { metadata: metadata("pool", None), specification, status: Default::default() }
+        Object {
+            metadata: metadata("pool", None),
+            specification,
+            status: amafu_domain::kinds::storage_placement::StoragePlacementStatus::default(),
+        }
     }
 
     fn fresh() -> Duration {

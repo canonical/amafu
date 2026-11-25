@@ -109,10 +109,10 @@ pub fn plan_block_devices(observation: &BlockDeviceObservation) -> Vec<BlockDevi
         match wanted(observation, &name, disk) {
             Wanted::State(state) => report_if_changed(device, state, &mut actions),
             Wanted::Claim(owner) => {
-                actions.push(BlockDeviceAction::Claim { name, path: disk.stable_path.clone(), owner })
+                actions.push(BlockDeviceAction::Claim { name, path: disk.stable_path.clone(), owner });
             }
             Wanted::Release => {
-                actions.push(BlockDeviceAction::Release { name, path: disk.stable_path.clone() })
+                actions.push(BlockDeviceAction::Release { name, path: disk.stable_path.clone() });
             }
         }
     }
@@ -271,7 +271,7 @@ impl Controller for BlockDeviceController {
                 self.report(&name, |status| *status = BlockDeviceStatus::default()).await?;
             }
             BlockDeviceAction::Remove { name } => {
-                remove::<BlockDevice>(store, &Self::reference(&name)).await?
+                remove::<BlockDevice>(store, &Self::reference(&name)).await?;
             }
         }
         Ok(())

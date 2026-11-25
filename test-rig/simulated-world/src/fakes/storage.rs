@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 
 use amafu_domain::kinds::storage_backend::{NamedProvider, StorageProviderSpecification};
 use amafu_domain::kinds::volume::ProvisionedVolume;
-use amafu_domain::{NodeName, ObjectId, ObjectName};
+use amafu_domain::{NodeName, ObjectId};
 use amafu_interfaces::{
     ActionError, AttachTarget, FencedNode, Storage, StorageProtocol, StorageProvider, VolumeAttacher,
     VolumeRequest,
@@ -283,6 +283,7 @@ impl Storage for FakeStorage {
 
 #[cfg(test)]
 mod tests {
+    use amafu_domain::ObjectName;
     use amafu_interfaces::contract::storage::storage_contract;
 
     use super::*;

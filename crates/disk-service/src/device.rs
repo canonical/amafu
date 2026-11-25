@@ -134,7 +134,7 @@ fn record_state(path: &Path, state: &DeviceState) {
     }
 }
 
-pub fn serve_volume_device(device: VolumeDevice) -> Result<(), String> {
+pub fn serve_volume_device(device: &VolumeDevice) -> Result<(), String> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(4)
         .enable_all()

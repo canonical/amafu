@@ -146,5 +146,5 @@ pub fn run_volume_device() -> anyhow::Result<()> {
     std::io::Read::read_to_end(&mut std::io::stdin(), &mut hand_over)?;
     let device: VolumeDevice =
         serde_json::from_slice(&hand_over).context("reading the volume device's hand-over")?;
-    serve_volume_device(device).map_err(anyhow::Error::msg)
+    serve_volume_device(&device).map_err(anyhow::Error::msg)
 }
