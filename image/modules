@@ -20,3 +20,4 @@ camellia_generic
 authenc
 krb5enc
 rbd
+ublk_drv

@@ -5,8 +5,15 @@ use serde_json::Value;
 use crate::kinds::node::NodeRole;
 use crate::name::NodeName;
 
-const CLUSTER_WIDE_KINDS: &[&str] =
-    &["Image", "StorageBackend", "Network", "SecurityGroup", "ExternalNetwork", "LxdIdentity"];
+const CLUSTER_WIDE_KINDS: &[&str] = &[
+    "Image",
+    "StorageBackend",
+    "Network",
+    "SecurityGroup",
+    "ExternalNetwork",
+    "LxdIdentity",
+    "StoragePlacement",
+];
 
 pub const SUBSCRIBED_KINDS: &[&str] = &[
     "Image",
@@ -22,6 +29,8 @@ pub const SUBSCRIBED_KINDS: &[&str] = &[
     "CertificateRevocation",
     "LxdIdentity",
     "GuestInventory",
+    "BlockDevice",
+    "StoragePlacement",
 ];
 
 #[must_use]
@@ -178,6 +187,7 @@ impl NodeSlice {
             }
             "FloatingIp" => names_node(object, "/status/binding/node", &self.node),
             "GuestInventory" => self.owns_inventory(object),
+            "BlockDevice" => names_node(object, "/specification/node", &self.node),
             _ => false,
         }
     }
@@ -216,6 +226,7 @@ impl NodeSlice {
             }
             "NetworkEndpoint" => self.owns_endpoint(created),
             "GuestInventory" => self.records_hosted_inventory(created),
+            "BlockDevice" => names_node(created, "/specification/node", &self.node),
             _ => false,
         }
     }
@@ -238,6 +249,10 @@ impl NodeSlice {
             let is_same = project_and_name(current) == project_and_name(updated);
             let is_withdrawal = is_deleting(updated) && self.owns_inventory(current);
             return is_same && (is_withdrawal || self.records_hosted_inventory(updated));
+        }
+        if kind == "BlockDevice" {
+            return names_node(current, "/specification/node", &self.node)
+                && names_node(updated, "/specification/node", &self.node);
         }
         if !changes_only_status(current, updated) {
             return false;
@@ -281,6 +296,7 @@ impl NodeSlice {
             }
             "NetworkEndpoint" => names_node(current, "/specification/node", &self.node),
             "GuestInventory" => self.owns_inventory(current),
+            "BlockDevice" => names_node(current, "/specification/node", &self.node),
             _ => false,
         }
     }
@@ -568,5 +584,21 @@ mod tests {
             });
             prop_assert_eq!(slice.includes(kind, &object), CLUSTER_WIDE_KINDS.contains(&kind));
         }
+    }
+
+    #[test]
+    fn a_node_sees_and_writes_only_its_own_block_devices_but_reads_every_placement() {
+        let mut slice = NodeSlice::new(NodeName::new("node-1").unwrap());
+        slice.learn_vms(std::iter::empty());
+        let roles = BTreeSet::from([NodeRole::Compute]);
+        let mine = json!({"metadata": {"name": "node-1-disk"}, "specification": {"node": "node-1"}});
+        let theirs = json!({"metadata": {"name": "node-2-disk"}, "specification": {"node": "node-2"}});
+        assert!(slice.includes("BlockDevice", &mine));
+        assert!(!slice.includes("BlockDevice", &theirs));
+        assert!(slice.may_write(&roles, "BlockDevice", None, Some(&mine)));
+        assert!(!slice.may_write(&roles, "BlockDevice", None, Some(&theirs)));
+        assert!(slice.includes("StoragePlacement", &json!({"metadata": {"name": "pool"}})));
+        let placement = json!({"metadata": {"name": "pool"}, "specification": {"groups": []}});
+        assert!(!slice.may_write(&roles, "StoragePlacement", Some(&placement), Some(&placement)));
     }
 }

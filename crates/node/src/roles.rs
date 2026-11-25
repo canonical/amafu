@@ -72,6 +72,9 @@ use tokio::task::JoinSet;
 use uuid::Uuid;
 
 use crate::clock::SystemClock;
+use crate::distributed_storage::{
+    NodeDistributedStorage, distributed_storage, place_storage, serve_local_disks,
+};
 use amafu_node_configuration::NodeConfiguration;
 
 const INITIAL_RESTART_DELAY: Duration = Duration::from_secs(1);
@@ -147,7 +150,7 @@ where
     }
 }
 
-fn controller_role<C: Controller>(
+pub(crate) fn controller_role<C: Controller>(
     roles: &mut JoinSet<()>,
     name: &'static str,
     controller: Arc<C>,
@@ -166,7 +169,7 @@ fn controller_role<C: Controller>(
     }));
 }
 
-fn singleton_role<C, Make>(
+pub(crate) fn singleton_role<C, Make>(
     roles: &mut JoinSet<()>,
     name: &'static str,
     make: Make,
@@ -300,24 +303,35 @@ fn api_runtime() -> std::io::Result<&'static tokio::runtime::Runtime> {
     Ok(API_RUNTIME.get_or_init(|| runtime))
 }
 
+fn built_in_storage(
+    configuration: &NodeConfiguration,
+    distributed: Option<&Arc<NodeDistributedStorage>>,
+) -> anyhow::Result<BuiltInStorage> {
+    let directories = &configuration.directories;
+    let mut storage = BuiltInStorage::new(configuration.node.name.clone(), directories.volumes())
+        .with_plugins(PluginHost::new(
+            Arc::new(DownloadedModules::new(directories.plugin_cache())?),
+            PluginLimits::default(),
+        )?);
+    if let Some(distributed) = distributed {
+        storage =
+            storage.with_distributed(Arc::clone(distributed) as Arc<dyn amafu_storage::DistributedStorage>);
+    }
+    Ok(storage)
+}
+
 fn compute_adapters(
     configuration: &NodeConfiguration,
     hypervisor: &Arc<CloudHypervisor>,
     underlay: &str,
+    distributed: Option<&Arc<NodeDistributedStorage>>,
 ) -> anyhow::Result<ComputeAdapters> {
     let directories = &configuration.directories;
     let compute = &configuration.compute;
     let runtime = RuntimeDirectory::new(directories.runtime.join(VM_DIRECTORY));
     Ok(ComputeAdapters {
         hypervisor: Arc::clone(hypervisor),
-        storage: Arc::new(
-            BuiltInStorage::new(configuration.node.name.clone(), directories.volumes()).with_plugins(
-                PluginHost::new(
-                    Arc::new(DownloadedModules::new(directories.plugin_cache())?),
-                    PluginLimits::default(),
-                )?,
-            ),
-        ),
+        storage: Arc::new(built_in_storage(configuration, distributed)?),
         images: Arc::new(CachedImages::new(directories.image_cache(), compute.mkfs_erofs_tool())?),
         datapath: Arc::new(KernelDatapath::new(underlay.to_owned(), compute.nft_tool())),
         agents: Arc::new(HybridVsockAgents::new(runtime)),
@@ -970,7 +984,8 @@ pub async fn run(configuration: NodeConfiguration, boot: Option<BootServices>) -
     } else {
         String::new()
     };
-    let adapters = compute_adapters(&configuration, &hypervisor, &underlay)?;
+    let distributed = distributed_storage(&configuration, &services.store)?;
+    let adapters = compute_adapters(&configuration, &hypervisor, &underlay, distributed.as_ref())?;
     let spread = configuration.node.name.spread();
     let responsive = ReconcilerSettings {
         periodic_resynchronization: Duration::from_secs(2),
@@ -989,6 +1004,7 @@ pub async fn run(configuration: NodeConfiguration, boot: Option<BootServices>) -
         cluster_address = claim;
         audit_retention_role(&mut roles, Arc::clone(&services.audit));
         core_roles(&mut roles, &services, &adapters, &configuration)?;
+        place_storage(&mut roles, &services, ReconcilerSettings::default());
     }
     let identity = node_identity(&configuration)?;
     let lease = NodeLeaseState::new();
@@ -1030,6 +1046,9 @@ pub async fn run(configuration: NodeConfiguration, boot: Option<BootServices>) -
         }
         let platform_api = configuration.platform_api();
         compute_roles(&mut roles, &node_services, &adapters, &identity, &lease, platform_api, responsive);
+        if let Some(distributed) = &distributed {
+            serve_local_disks(&mut roles, &configuration, &services, distributed)?;
+        }
         receive_migrations(&mut roles, &configuration, transport);
     }
     crate::diagnostics::start(&mut roles, &configuration, &services, &adapters);

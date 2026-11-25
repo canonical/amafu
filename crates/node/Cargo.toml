@@ -16,6 +16,8 @@ diagnostics = []
 [dependencies]
 amafu-api.workspace = true
 amafu-audit-export.workspace = true
+amafu-blockstore.workspace = true
+amafu-disk-service.workspace = true
 amafu-boot-slots.workspace = true
 amafu-cluster-address.workspace = true
 amafu-controllers.workspace = true

@@ -4,6 +4,7 @@ mod cluster_address;
 mod control;
 mod dashboard;
 mod diagnostics;
+mod distributed_storage;
 mod init;
 mod restart_guard;
 mod roles;
@@ -41,6 +42,7 @@ enum Command {
         directory: PathBuf,
     },
     Dashboard,
+    VolumeDevice,
 }
 
 fn initialize_logging() {
@@ -93,6 +95,7 @@ fn main() -> ExitCode {
             amafu_hypervisor::run_vm_process(&directory).map_err(anyhow::Error::from)
         }
         Some(Command::Dashboard) => dashboard::run_dashboard_process(),
+        Some(Command::VolumeDevice) => distributed_storage::run_volume_device(),
         Some(Command::Control { configuration }) => control::drop_capabilities()
             .and_then(|()| runtime())
             .map_err(anyhow::Error::from)
