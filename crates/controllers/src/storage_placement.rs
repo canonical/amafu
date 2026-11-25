@@ -355,7 +355,9 @@ mod tests {
     use amafu_domain::NodeName;
     use amafu_domain::kinds::block_device::{BlockDeviceSpecification, BlockDeviceStatus};
     use amafu_domain::kinds::node::{NodeSpecification, NodeStatus};
-    use amafu_domain::kinds::storage_backend::{StorageBackendSpecification, StorageBackendStatus};
+    use amafu_domain::kinds::storage_backend::{
+        MOST_PLACEMENT_GROUPS, StorageBackendSpecification, StorageBackendStatus,
+    };
     use amafu_domain::kinds::storage_placement::GroupHealth;
 
     use super::*;
@@ -497,5 +499,18 @@ mod tests {
             created(&observation(vec![device(1, fresh()), device(2, fresh()), device(3, fresh())], None));
         let gone = PlacementObservation { backend: None, ..observation(Vec::new(), Some(placement)) };
         assert_eq!(plan_placement(&gone), vec![PlacementAction::Remove]);
+    }
+
+    #[test]
+    fn the_largest_placement_a_backend_may_ask_for_fits_in_one_store_object() {
+        let mut largest = observation(vec![device(1, fresh()), device(2, fresh()), device(3, fresh())], None);
+        if let Some(StorageProviderSpecification::Distributed { placement_groups, .. }) =
+            largest.backend.as_mut().map(|backend| &mut backend.specification.provider)
+        {
+            *placement_groups = MOST_PLACEMENT_GROUPS;
+        }
+        let placement = created(&largest);
+        assert_eq!(placement.specification.groups.len(), MOST_PLACEMENT_GROUPS as usize);
+        assert!(serde_json::to_vec(&placement).unwrap().len() < amafu_interfaces::MAX_OBJECT_BYTES);
     }
 }
