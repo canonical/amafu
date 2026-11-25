@@ -176,6 +176,28 @@ minutes). The grace period keeps a rebooting node from triggering a full recover
   tick the ones to use; the form shows the zone, the resulting usable capacity, and why the button is disabled while
   fewer than three failure domains are chosen.
 
+### Network
+
+Storage traffic is the heaviest on the cluster. A guest write crosses the network up to three times (to the primary,
+then to two other copies), and recovering a failed disk moves all of its data. Consensus and node leases run on the
+same links, with 2-second and 8-second deadlines.
+
+- **A storage network of its own, optional.** The node configuration and the install description gain a `storage`
+  section shaped like `underlay` (interface, address, MTU). Each node publishes its storage address in its status,
+  and disk services listen and connect only there. Without the section, storage uses the underlay.
+- **Production clusters should have one,** on its own interfaces or at least its own VLAN, with jumbo frames
+  (MTU 9000). Storage needs no VXLAN overhead and no route to anything outside the cluster.
+- **On a shared underlay, storage yields to consensus:**
+  - Disk services mark their packets with DSCP AF21 and quorium's with CS6, so switches that honour DSCP keep
+    consensus first.
+  - Recovery and scrubbing have a bandwidth budget per node (default 25% of the link speed, configurable per
+    backend), and recovery pauses while the store is unsettled.
+- **Reads stay local where they can:** a VM reads from a copy on its own node when that copy is current in the
+  placement group's epoch, and otherwise from the primary.
+- **Encryption:** the peer protocol is mutual TLS with node identities, on any network. Kernel TLS offload can lower
+  its cost later.
+- **Not in scope yet:** link bonding for the storage network, and RDMA.
+
 ### Node image
 
 - The kernel needs `ublk_drv` and io_uring. The VM sandbox keeps refusing io_uring; only the control process uses it.
@@ -188,47 +210,49 @@ Each step is a set of small commits and leaves the cluster working.
 1. **Domain:**
    - `BlockDevice`, the `distributed` specification, `Durability`;
    - validation, access rules, and feature-level gating (as in 0035).
-2. **Inventory:**
+2. **Storage network:** the `storage` configuration and install-description section, the storage address in node
+   status, DSCP marking, and the recovery bandwidth budget in the pure core.
+3. **Inventory:**
    - `DiskProbe` and its sysfs adapter, with tests over recorded sysfs trees;
    - `BlockDeviceInventory`;
    - `amafu block-device list` and the dashboard's disk table.
-3. **The pure core:**
+4. **The pure core:**
    - extents, placement groups, placement, epochs, recovery planning, capacity;
    - property tests that every placement keeps one piece per failure domain, stays balanced within 10% by weight, and
      moves only about `1/n` of placement groups when a disk joins.
-4. **Claiming:** the superblock format, `DiskClaim`, wiping on delete. Tests show that a disk with data is never
+5. **Claiming:** the superblock format, `DiskClaim`, wiping on delete. Tests show that a disk with data is never
    claimed.
-5. **The extent store:** the on-disk format, O_DIRECT I/O and checksums, tested against a file standing in for a disk,
+6. **The extent store:** the on-disk format, O_DIRECT I/O and checksums, tested against a file standing in for a disk,
    including torn writes.
-6. **The peer protocol and primaries:**
+7. **The peer protocol and primaries:**
    - replicated writes and placement-group epochs, enforced by `epoch::accepts`;
    - the `Placement` controller.
-7. **Recovery and failure detection:**
+8. **Recovery and failure detection:**
    - the `Recovery` controller and suspect and failed disks;
    - scrubbing.
-8. **The volume client:**
+9. **The volume client:**
    - `ublk`, the attacher, `DistributedProvider`;
    - live migration and fencing through the existing controllers.
-9. **Simulated world:** three to six nodes across zones with fake disks. Fault injection: crash during a write,
+10. **Simulated world:** three to six nodes across zones with fake disks. Fault injection: crash during a write,
    partition of a primary, disk loss during recovery, two placement changes racing. Checked invariants:
    - an acknowledged write is never lost;
    - copies converge;
    - one primary per epoch;
    - every placement keeps one piece per failure domain.
-10. **Lab:**
+11. **Lab:**
     - add the virtual disks and build a backend on all three nodes;
     - run a VM with a write-verify workload while force-stopping a node;
     - check that the cluster recovers to three copies;
     - roll out an upgrade with the VM running, and see no I/O errors in the guest.
-11. **Snapshots and clones:** copy-on-write at extent granularity. Images clone into volumes without copying.
-12. **Erasure coding:** `Durability::ErasureCoded`, re-encoding when the policy changes, partial-stripe writes through
+12. **Snapshots and clones:** copy-on-write at extent granularity. Images clone into volumes without copying.
+13. **Erasure coding:** `Durability::ErasureCoded`, re-encoding when the policy changes, partial-stripe writes through
     the primary.
-13. **Compression:** per-extent LZ4 by default, zstd optional, chosen per backend.
+14. **Compression:** per-extent LZ4 by default, zstd optional, chosen per backend.
 
 ## Consequences
 
 - Amafu takes on the responsibility a storage system carries. Data safety rests on the pure core and on fault
-  injection in the simulated world. No step that writes to disks ships until steps 9 and 10 pass for it.
+  injection in the simulated world. No step that writes to disks ships until steps 10 and 11 pass for it.
 - **Writes wait for every current copy:** with three copies, the slowest member sets the write latency. The placement
   controller removes a member that stays slow rather than waiting on it.
 - A 3-node cluster with three copies keeps a third of its raw capacity usable. It survives one node down for
