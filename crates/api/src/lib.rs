@@ -19,6 +19,7 @@ pub mod routes;
 pub mod server;
 pub mod service_accounts;
 mod ssh_key_admission;
+mod storage_admission;
 mod store_admission;
 pub mod wire;
 

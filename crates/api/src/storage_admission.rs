@@ -1,0 +1,88 @@
+use std::collections::BTreeSet;
+
+use amafu_domain::durability::Durability;
+use amafu_domain::features::Feature;
+use amafu_domain::kinds::block_device::{BlockDevice, DeviceState};
+use amafu_domain::kinds::node::Node;
+use amafu_domain::kinds::storage_backend::{
+    StorageBackend, StorageBackendSpecification, StorageProviderSpecification,
+};
+use amafu_domain::kinds::storage_placement::StoragePlacement;
+use amafu_domain::{ObjectName, ObjectReference, Resource};
+use amafu_interfaces::objects::list;
+use amafu_interfaces::{Consistency, Store};
+use serde_json::Value;
+
+use crate::store_admission::Refusal;
+
+pub fn refuse_cluster_managed(reference: &ObjectReference) -> Result<(), Refusal> {
+    let kind = reference.kind.as_str();
+    if kind == StoragePlacement::KIND || kind == BlockDevice::KIND {
+        return Err(Refusal::Owned(format!("{kind} objects are managed by the cluster, not by people")));
+    }
+    Ok(())
+}
+
+fn distributed_settings(specification: &Value) -> Option<(Vec<ObjectName>, Durability)> {
+    let backend: StorageBackendSpecification = serde_json::from_value(specification.clone()).ok()?;
+    match backend.provider {
+        StorageProviderSpecification::Distributed { devices, durability, .. } => Some((devices, durability)),
+        _ => None,
+    }
+}
+
+pub async fn check_distributed_backend(
+    store: &dyn Store,
+    reference: &ObjectReference,
+    specification: &Value,
+    is_enabled: bool,
+) -> Result<(), Refusal> {
+    if reference.kind != StorageBackend::KIND {
+        return Ok(());
+    }
+    let Some((devices, durability)) = distributed_settings(specification) else {
+        return Ok(());
+    };
+    if !is_enabled {
+        return Err(Refusal::Unready(format!(
+            "distributed storage needs feature level {}; finalize an upgrade to it first",
+            Feature::DistributedStorage.introduced_in()
+        )));
+    }
+    if matches!(durability, Durability::ErasureCoded { .. }) {
+        return Err(Refusal::Unready(String::from(
+            "erasure coding is not available yet; use copies=2 to copies=5",
+        )));
+    }
+    let known = list::<BlockDevice>(store, None, Consistency::Linearizable).await?;
+    let nodes = list::<Node>(store, None, Consistency::Linearizable).await?;
+    let mut domains = BTreeSet::new();
+    for name in &devices {
+        let device = known
+            .iter()
+            .find(|device| device.metadata.name == *name)
+            .ok_or_else(|| Refusal::Unready(format!("there is no block device named {name}")))?;
+        let is_usable = match &device.status.state {
+            DeviceState::Available => true,
+            DeviceState::Claimed { backend, .. } => *backend == reference.name,
+            DeviceState::Unavailable { .. } | DeviceState::Failed { .. } => false,
+        };
+        if !is_usable {
+            return Err(Refusal::Unready(format!("{name} cannot be used: {:?}", device.status.state)));
+        }
+        let node =
+            nodes.iter().find(|node| node.metadata.name.as_str() == device.specification.node.as_str());
+        let domain = node
+            .and_then(|node| node.specification.zone.as_ref().map(ToString::to_string))
+            .unwrap_or_else(|| device.specification.node.to_string());
+        domains.insert(domain);
+    }
+    let needed = durability.failure_domains_needed();
+    if domains.len() < needed {
+        return Err(Refusal::Unready(format!(
+            "{durability} needs disks in {needed} failure domains (zones, or nodes without zones), and these are in {}",
+            domains.len()
+        )));
+    }
+    Ok(())
+}

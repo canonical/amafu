@@ -22,6 +22,7 @@ use amafu_interfaces::{Consistency, ObjectStoreError, Store};
 use serde_json::Value;
 
 use crate::ssh_key_admission;
+use crate::storage_admission;
 
 #[derive(Debug)]
 pub enum Refusal {
@@ -50,6 +51,7 @@ impl StoreAdmission<'_> {
     ) -> Result<(), Refusal> {
         refuse_environment_labels(labels)?;
         self.refuse_before_its_feature(reference, specification).await?;
+        self.admit_storage(reference, specification).await?;
         match reference.kind.as_str() {
             kind if kind == KubernetesClusterChange::KIND => {
                 let change = decode::<KubernetesClusterChangeSpecification>(specification)?;
@@ -76,7 +78,14 @@ impl StoreAdmission<'_> {
     pub async fn on_update(&self, reference: &ObjectReference, specification: &Value) -> Result<(), Refusal> {
         self.refuse_if_owned(reference).await?;
         self.refuse_before_its_feature(reference, specification).await?;
+        self.admit_storage(reference, specification).await?;
         self.refuse_missing_keys(reference, specification).await
+    }
+
+    async fn admit_storage(&self, reference: &ObjectReference, specification: &Value) -> Result<(), Refusal> {
+        storage_admission::refuse_cluster_managed(reference)?;
+        let is_enabled = self.is_enabled(Feature::DistributedStorage).await?;
+        storage_admission::check_distributed_backend(self.store, reference, specification, is_enabled).await
     }
 
     async fn refuse_before_its_feature(
