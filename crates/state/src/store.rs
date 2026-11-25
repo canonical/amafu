@@ -1,7 +1,9 @@
 use std::collections::VecDeque;
+use std::sync::Arc;
+use std::time::Instant;
 
 use amafu_domain::{ObjectReference, ProjectName};
-use amafu_interfaces::{Consistency, Fence, Store, StoreError, StoredRecord, WatchEvent};
+use amafu_interfaces::{Consistency, Fence, Store, StoreError, StoredRecord, WatchEvent, check_object_size};
 use futures::StreamExt;
 use futures::stream::BoxStream;
 use quorium::{Quorium, Watch};
@@ -9,10 +11,12 @@ use serde_json::Value;
 
 use crate::entities::{Change, KindCatalog, ObjectEntity};
 use crate::errors::{fenced_store_error, store_error};
+use crate::write_budget::{BUDGET_WINDOW, BYTES_PER_KIND_PER_WINDOW, WriteBudget};
 
 #[derive(Clone)]
 pub struct QuoriumStore {
     node: Quorium,
+    budget: Arc<WriteBudget>,
 }
 
 type ObjectKey = (String, String, String);
@@ -37,7 +41,7 @@ fn encode(object: &Value) -> Result<Vec<u8>, StoreError> {
 impl QuoriumStore {
     #[must_use]
     pub fn new(node: Quorium) -> Self {
-        Self { node }
+        Self { node, budget: Arc::default() }
     }
 
     async fn read_key(
@@ -131,6 +135,21 @@ impl Store for QuoriumStore {
 }
 
 impl QuoriumStore {
+    fn admit(&self, reference: &ObjectReference, kind: &str, bytes: usize) -> Result<(), StoreError> {
+        check_object_size(reference, bytes)?;
+        if let Some(overspend) = self.budget.record(kind, bytes, Instant::now()) {
+            tracing::warn!(
+                %kind,
+                writes = overspend.writes,
+                bytes = overspend.bytes,
+                budget = BYTES_PER_KIND_PER_WINDOW,
+                window = ?BUDGET_WINDOW,
+                "one kind is writing more to the store than its budget"
+            );
+        }
+        Ok(())
+    }
+
     async fn swap(
         &self,
         reference: &ObjectReference,
@@ -142,10 +161,13 @@ impl QuoriumStore {
         let catalog = self.node.entity::<KindCatalog>(kind.clone());
         let is_creation = expected_revision.is_none() && replacement.is_some();
         let is_removal = replacement.is_none();
+        let bytes = replacement.as_ref().map(encode).transpose()?;
+        if let Some(bytes) = &bytes {
+            self.admit(reference, &kind, bytes.len())?;
+        }
         if is_creation {
             catalog.add_member(project.clone(), name.clone()).await.map_err(store_error)?;
         }
-        let bytes = replacement.as_ref().map(encode).transpose()?;
         let entity = self.node.entity::<ObjectEntity>((kind, project.clone(), name.clone()));
         let revision = match fence {
             Some(fence) => entity

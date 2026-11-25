@@ -10,6 +10,7 @@ pub mod node_lease;
 pub mod read_replica;
 pub mod store;
 pub mod subscribed;
+pub mod write_budget;
 
 pub use audit::QuoriumAuditLog;
 pub use audit_batches::BatchedAuditLog;
