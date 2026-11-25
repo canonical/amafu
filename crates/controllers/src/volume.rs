@@ -278,7 +278,7 @@ mod tests {
                     export: String::from("/srv"),
                 },
             },
-            status: StorageBackendStatus { phase, message: None },
+            status: StorageBackendStatus { phase, message: None, distributed: None },
         }
     }
 

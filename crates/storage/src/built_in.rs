@@ -87,6 +87,9 @@ impl Storage for BuiltInStorage {
                 command_key,
                 command_certificate_authority: command_certificate_authority.as_deref(),
             })?),
+            StorageProviderSpecification::Distributed { .. } => {
+                return Err(ActionError::invalid("distributed storage is not available on this node"));
+            }
             StorageProviderSpecification::Plugin(plugin) => {
                 let host = self
                     .plugins
@@ -103,6 +106,9 @@ impl Storage for BuiltInStorage {
             StorageProtocol::Nfs => Arc::clone(&self.nfs) as Arc<dyn VolumeAttacher>,
             StorageProtocol::NvmeTcp => Arc::clone(&self.nvme_tcp) as Arc<dyn VolumeAttacher>,
             StorageProtocol::Rbd => Arc::clone(&self.rbd) as Arc<dyn VolumeAttacher>,
+            StorageProtocol::Distributed => {
+                return Err(ActionError::invalid("distributed storage is not available on this node"));
+            }
         })
     }
 }

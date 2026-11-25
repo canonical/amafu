@@ -49,6 +49,9 @@ impl Tabulated for StorageBackend {
                 format!("ceph-rbd {management} {pool}")
             }
             StorageProviderSpecification::Plugin(plugin) => format!("plugin {}", plugin.module.url),
+            StorageProviderSpecification::Distributed { devices, durability, .. } => {
+                format!("distributed {durability} on {} devices", devices.len())
+            }
         };
         vec![backend.metadata.name.to_string(), kebab_name(backend.status.phase), provider]
     }

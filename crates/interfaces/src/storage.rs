@@ -23,6 +23,7 @@ pub enum StorageProtocol {
     Nfs,
     NvmeTcp,
     Rbd,
+    Distributed,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -32,6 +33,7 @@ pub enum AttachTarget {
     NfsFile { server: String, export: String, file: String },
     NvmeTcp { qualified_name: String, addresses: Vec<SocketAddrV4> },
     Rbd { monitors: Vec<SocketAddrV4>, pool: String, image: String, user: String, key: String },
+    Distributed { backend: String, volume: String, size_bytes: u64 },
 }
 
 impl AttachTarget {
@@ -42,6 +44,7 @@ impl AttachTarget {
             Self::NfsFile { .. } => StorageProtocol::Nfs,
             Self::NvmeTcp { .. } => StorageProtocol::NvmeTcp,
             Self::Rbd { .. } => StorageProtocol::Rbd,
+            Self::Distributed { .. } => StorageProtocol::Distributed,
         }
     }
 }

@@ -4,6 +4,8 @@ use std::net::SocketAddrV4;
 use serde::{Deserialize, Serialize};
 
 use crate::digest::Sha256Digest;
+use crate::durability::Durability;
+use crate::name::ObjectName;
 use crate::resource::{Resource, Scope};
 use crate::validation::{Validate, ValidationError};
 
@@ -51,6 +53,48 @@ pub enum StorageProviderSpecification {
         command_certificate_authority: Option<String>,
     },
     Plugin(PluginBackend),
+    Distributed {
+        devices: Vec<ObjectName>,
+        #[serde(default)]
+        durability: Durability,
+        #[serde(default = "default_placement_groups")]
+        placement_groups: u32,
+    },
+}
+
+pub const DEFAULT_PLACEMENT_GROUPS: u32 = 128;
+const FEWEST_PLACEMENT_GROUPS: u32 = 16;
+const MOST_PLACEMENT_GROUPS: u32 = 4096;
+
+fn default_placement_groups() -> u32 {
+    DEFAULT_PLACEMENT_GROUPS
+}
+
+fn check_distributed(
+    devices: &[ObjectName],
+    durability: Durability,
+    placement_groups: u32,
+    error: &mut ValidationError,
+) {
+    let mut unique = devices.to_vec();
+    unique.sort();
+    unique.dedup();
+    error.check(
+        !devices.is_empty() && unique.len() == devices.len(),
+        "specification.provider.devices",
+        "must name at least one block device, each once",
+    );
+    error.check(
+        durability.is_valid(),
+        "specification.provider.durability",
+        "must be 2 to 5 copies, or erasure coding with 2 to 16 data and 1 to 4 parity pieces",
+    );
+    error.check(
+        placement_groups.is_power_of_two()
+            && (FEWEST_PLACEMENT_GROUPS..=MOST_PLACEMENT_GROUPS).contains(&placement_groups),
+        "specification.provider.placement_groups",
+        "must be a power of two from 16 to 4096",
+    );
 }
 
 pub const LONGEST_PLUGIN_CONFIGURATION: usize = 64 * 1024;
@@ -117,6 +161,14 @@ impl StorageProviderSpecification {
     #[must_use]
     pub fn is_file_based(&self) -> bool {
         matches!(self, Self::LocalDisk | Self::Nfs { .. })
+    }
+
+    #[must_use]
+    pub fn distributed_devices(&self) -> &[ObjectName] {
+        match self {
+            Self::Distributed { devices, .. } => devices,
+            _ => &[],
+        }
     }
 }
 
@@ -258,15 +310,41 @@ impl Validate for StorageBackendSpecification {
                 );
             }
             StorageProviderSpecification::Plugin(plugin) => plugin.check(&mut error),
+            StorageProviderSpecification::Distributed { devices, durability, placement_groups } => {
+                check_distributed(devices, *durability, *placement_groups, &mut error);
+            }
         }
         error.into_result()
     }
 
     fn validate_update(&self, previous: &Self) -> Result<(), ValidationError> {
         let mut error = ValidationError::new();
-        error.check(self.provider == previous.provider, "specification.provider", "cannot change");
+        match (&self.provider, &previous.provider) {
+            (
+                StorageProviderSpecification::Distributed { placement_groups, .. },
+                StorageProviderSpecification::Distributed { placement_groups: previous_groups, .. },
+            ) => error.check(
+                placement_groups == previous_groups,
+                "specification.provider.placement_groups",
+                "cannot change; only the devices and the durability can",
+            ),
+            (provider, previous) => {
+                error.check(provider == previous, "specification.provider", "cannot change")
+            }
+        }
         error.into_result()
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct DistributedStatus {
+    pub raw_bytes: u64,
+    pub usable_bytes: u64,
+    pub used_bytes: u64,
+    pub healthy_groups: usize,
+    pub recovering_groups: usize,
+    pub degraded_groups: usize,
+    pub unavailable_groups: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -283,6 +361,8 @@ pub struct StorageBackendStatus {
     pub phase: StorageBackendPhase,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub distributed: Option<DistributedStatus>,
 }
 
 impl StorageBackendStatus {

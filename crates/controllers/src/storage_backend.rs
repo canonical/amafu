@@ -40,11 +40,14 @@ pub fn plan_storage_backend(observation: &StorageBackendObservation) -> Vec<Stor
     if backend.metadata.is_deleting {
         return if observation.is_in_use { Vec::new() } else { vec![StorageBackendAction::Remove] };
     }
+    let distributed = backend.status.distributed.clone();
     let status = match &observation.reachability {
-        Ok(()) => StorageBackendStatus { phase: StorageBackendPhase::Ready, message: None },
-        Err(reason) => {
-            StorageBackendStatus { phase: StorageBackendPhase::Unreachable, message: Some(reason.clone()) }
-        }
+        Ok(()) => StorageBackendStatus { phase: StorageBackendPhase::Ready, message: None, distributed },
+        Err(reason) => StorageBackendStatus {
+            phase: StorageBackendPhase::Unreachable,
+            message: Some(reason.clone()),
+            distributed,
+        },
     };
     if backend.status == status && backend.is_status_current() {
         return Vec::new();

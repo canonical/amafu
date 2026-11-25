@@ -56,6 +56,9 @@ fn backend_key(specification: &StorageProviderSpecification, node: &NodeName) ->
             format!("rbd://{management}/{pool}")
         }
         StorageProviderSpecification::Plugin(plugin) => format!("plugin://{}", plugin.module.digest),
+        StorageProviderSpecification::Distributed { devices, .. } => {
+            format!("distributed://{}", devices.first().map(ToString::to_string).unwrap_or_default())
+        }
     }
 }
 
@@ -130,6 +133,11 @@ impl StorageProvider for FakeProvider {
                 qualified_name: format!("nqn.2026-11.io.amafu:volume:{}", volume.identifier),
                 addresses: Vec::new(),
             },
+            StorageProviderSpecification::Distributed { .. } => AttachTarget::Distributed {
+                backend: self.key.clone(),
+                volume: volume.identifier.clone(),
+                size_bytes: volume.size_bytes,
+            },
         })
     }
 
@@ -187,6 +195,7 @@ impl VolumeAttacher for FakeAttacher {
                 PathBuf::from(format!("/dev/nvme-{qualified_name}"))
             }
             AttachTarget::Rbd { pool, image, .. } => PathBuf::from(format!("/dev/rbd-{pool}-{image}")),
+            AttachTarget::Distributed { volume, .. } => PathBuf::from(format!("/dev/ublkb-{volume}")),
         };
         lock(&self.attachments.attached).entry(target.clone()).or_insert(path.clone());
         Ok(path)
@@ -299,6 +308,7 @@ mod tests {
                     StorageProtocol::NvmeTcp
                 }
                 StorageProviderSpecification::CephRbd { .. } => StorageProtocol::Rbd,
+                StorageProviderSpecification::Distributed { .. } => StorageProtocol::Distributed,
             };
             let attacher = storage.attacher(protocol).unwrap();
             assert_eq!(
