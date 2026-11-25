@@ -1,0 +1,194 @@
+use std::net::SocketAddrV4;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Arc;
+
+use amafu_domain::NodeName;
+use libublk::ctrl::{UblkCtrl, UblkCtrlBuilder};
+use libublk::helpers::IoBuf;
+use libublk::io::{UblkDev, UblkQueue};
+use libublk::{BufDesc, UblkError, UblkFlags};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::client::ExtentClient;
+use crate::transport::{NodeIdentity, StorageTransport};
+
+pub const VOLUME_DEVICE_COMMAND: &str = "volume-device";
+const QUEUES: u16 = 2;
+const QUEUE_DEPTH: u16 = 64;
+const IO_BUFFER_BYTES: u32 = 512 * 1024;
+const LOGICAL_BLOCK_SHIFT: u8 = 12;
+const SECTOR_SHIFT: u32 = 9;
+const NO_SUCH_OPERATION: i32 = -22;
+const INPUT_OUTPUT_ERROR: i32 = -5;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VolumeDevice {
+    pub backend: String,
+    pub volume: Uuid,
+    pub size_bytes: u64,
+    pub node: NodeName,
+    pub identity: NodeIdentity,
+    pub seeds: Vec<(NodeName, SocketAddrV4)>,
+    pub state_file: PathBuf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceState {
+    pub process_id: u32,
+    pub device: PathBuf,
+    pub backend: String,
+    pub volume: Uuid,
+    pub size_bytes: u64,
+}
+
+#[derive(Clone)]
+struct Backing {
+    client: Arc<ExtentClient>,
+    runtime: tokio::runtime::Handle,
+    volume: Uuid,
+}
+
+impl Backing {
+    async fn handle(&self, queue: &UblkQueue<'_>, tag: u16, buffer: &mut IoBuf<u8>) -> i32 {
+        let request = queue.get_iod(tag);
+        let offset = request.start_sector << SECTOR_SHIFT;
+        let length = u64::from(request.nr_sectors) << SECTOR_SHIFT;
+        let bytes = usize::try_from(length).unwrap_or_default();
+        let answered = i32::try_from(length).unwrap_or(INPUT_OUTPUT_ERROR);
+        match request.op_flags & 0xff {
+            libublk::sys::UBLK_IO_OP_READ => {
+                let (client, volume) = (Arc::clone(&self.client), self.volume);
+                match self.runtime.spawn(async move { client.read(volume, offset, length).await }).await {
+                    Ok(Ok(data)) => {
+                        buffer.as_mut_slice()[..bytes].copy_from_slice(&data);
+                        answered
+                    }
+                    Ok(Err(failure)) => {
+                        tracing::error!(%failure, offset, length, "a volume read failed");
+                        INPUT_OUTPUT_ERROR
+                    }
+                    Err(_) => INPUT_OUTPUT_ERROR,
+                }
+            }
+            libublk::sys::UBLK_IO_OP_WRITE => {
+                let (client, volume) = (Arc::clone(&self.client), self.volume);
+                let data = buffer.as_slice()[..bytes].to_vec();
+                match self.runtime.spawn(async move { client.write(volume, offset, &data).await }).await {
+                    Ok(Ok(())) => answered,
+                    Ok(Err(failure)) => {
+                        tracing::error!(%failure, offset, length, "a volume write failed");
+                        INPUT_OUTPUT_ERROR
+                    }
+                    Err(_) => INPUT_OUTPUT_ERROR,
+                }
+            }
+            libublk::sys::UBLK_IO_OP_FLUSH => 0,
+            _ => NO_SUCH_OPERATION,
+        }
+    }
+}
+
+async fn serve_tag(queue: &UblkQueue<'_>, tag: u16, backing: Backing) -> Result<(), UblkError> {
+    let mut buffer = IoBuf::<u8>::new(queue.dev.dev_info.max_io_buf_bytes as usize);
+    queue.submit_io_prep_cmd(tag, BufDesc::Slice(buffer.as_slice()), 0, Some(&buffer)).await?;
+    loop {
+        let result = backing.handle(queue, tag, &mut buffer).await;
+        queue.submit_io_commit_cmd(tag, BufDesc::Slice(buffer.as_slice()), result).await?;
+    }
+}
+
+fn serve_queue(queue_number: u16, device: &UblkDev, backing: &Backing) {
+    let queue = match UblkQueue::new(queue_number, device) {
+        Ok(queue) => Rc::new(queue),
+        Err(error) => {
+            tracing::error!(%error, "a ublk queue cannot be created");
+            return;
+        }
+    };
+    let executor = Rc::new(smol::LocalExecutor::new());
+    let tasks: Vec<_> = (0..device.dev_info.queue_depth)
+        .map(|tag| {
+            let (queue, backing) = (Rc::clone(&queue), backing.clone());
+            executor.spawn(async move { serve_tag(&queue, tag, backing).await })
+        })
+        .collect();
+    let driver = Rc::clone(&executor);
+    smol::block_on(executor.run(async move {
+        let run = || while driver.try_tick() {};
+        let done = || tasks.iter().all(smol::Task::is_finished);
+        if let Err(error) = libublk::wait_and_handle_io_events(&queue, Some(20), run, done).await {
+            tracing::error!(%error, "the ublk queue stopped");
+        }
+    }));
+}
+
+fn record_state(path: &Path, state: &DeviceState) {
+    let written = serde_json::to_vec(state)
+        .map_err(std::io::Error::other)
+        .and_then(|bytes| std::fs::write(path.with_extension("new"), bytes))
+        .and_then(|()| std::fs::rename(path.with_extension("new"), path));
+    if let Err(error) = written {
+        tracing::error!(%error, "the volume device state cannot be recorded");
+    }
+}
+
+pub fn serve_volume_device(device: VolumeDevice) -> Result<(), String> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(4)
+        .enable_all()
+        .build()
+        .map_err(|error| error.to_string())?;
+    let transport = Arc::new(StorageTransport::new(device.identity.clone()));
+    let client = Arc::new(ExtentClient::new(
+        device.backend.clone(),
+        device.node.clone(),
+        transport,
+        device.seeds.clone(),
+    ));
+    runtime.block_on(client.refresh()).map_err(|failure| failure.to_string())?;
+    let control = Arc::new(
+        UblkCtrlBuilder::default()
+            .name("amafu")
+            .nr_queues(QUEUES)
+            .depth(QUEUE_DEPTH)
+            .io_buf_bytes(IO_BUFFER_BYTES)
+            .dev_flags(UblkFlags::UBLK_DEV_F_ADD_DEV)
+            .build()
+            .map_err(|error| error.to_string())?,
+    );
+    let stopper = Arc::clone(&control);
+    runtime.spawn(async move {
+        if let Ok(mut terminate) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            terminate.recv().await;
+            let _ = stopper.kill_dev();
+        }
+    });
+    let backing = Backing { client, runtime: runtime.handle().clone(), volume: device.volume };
+    let size_bytes = device.size_bytes;
+    let announced = device.clone();
+    let served = control.run_target(
+        move |dev: &mut UblkDev| {
+            dev.set_default_params(size_bytes);
+            dev.tgt.params.basic.logical_bs_shift = LOGICAL_BLOCK_SHIFT;
+            dev.tgt.params.basic.attrs = 0;
+            Ok(())
+        },
+        move |queue_number, dev: &UblkDev| serve_queue(queue_number, dev, &backing),
+        move |control: &UblkCtrl| {
+            let state = DeviceState {
+                process_id: std::process::id(),
+                device: PathBuf::from(control.get_bdev_path()),
+                backend: announced.backend.clone(),
+                volume: announced.volume,
+                size_bytes: announced.size_bytes,
+            };
+            tracing::info!(device = %state.device.display(), volume = %state.volume, "the volume device is ready");
+            record_state(&announced.state_file, &state);
+        },
+    );
+    let _ = control.del_dev();
+    let _ = std::fs::remove_file(&device.state_file);
+    served.map(drop).map_err(|error| error.to_string())
+}

@@ -41,9 +41,24 @@ struct Target {
     address: SocketAddrV4,
 }
 
-enum Attempt<T> {
-    Finished(T),
-    Retry { refresh: bool, reason: String },
+struct Backoff {
+    deadline: tokio::time::Instant,
+    pause: Duration,
+}
+
+impl Backoff {
+    fn new() -> Self {
+        Self { deadline: tokio::time::Instant::now() + GIVE_UP_AFTER, pause: FIRST_PAUSE }
+    }
+
+    async fn wait(&mut self, reason: String) -> Result<(), ClientFailure> {
+        if tokio::time::Instant::now() >= self.deadline {
+            return Err(ClientFailure::Unavailable(reason));
+        }
+        tokio::time::sleep(self.pause).await;
+        self.pause = (self.pause * 2).min(LONGEST_PAUSE);
+        Ok(())
+    }
 }
 
 pub struct ExtentClient {
@@ -120,37 +135,27 @@ impl ExtentClient {
         Ok(Target { stamp, disk, node: placed.node.clone(), address })
     }
 
-    async fn with_retries<T>(
-        &self,
-        span: &ExtentSpan,
-        attempt: impl AsyncFn(&Target) -> Result<Attempt<T>, ClientFailure>,
-    ) -> Result<T, ClientFailure> {
-        let deadline = tokio::time::Instant::now() + GIVE_UP_AFTER;
-        let mut pause = FIRST_PAUSE;
-        loop {
-            let placement = self.placement().await;
-            let reason = match placement.map(|placement| self.target(&placement, span)) {
-                Ok(Ok(target)) => match attempt(&target).await? {
-                    Attempt::Finished(value) => return Ok(value),
-                    Attempt::Retry { refresh, reason } => {
-                        if refresh {
-                            let _ = self.refresh().await;
-                        }
-                        reason
-                    }
-                },
-                Ok(Err(reason)) => {
-                    let _ = self.refresh().await;
-                    reason
-                }
-                Err(failure) => failure.to_string(),
-            };
-            if tokio::time::Instant::now() >= deadline {
-                return Err(ClientFailure::Unavailable(reason));
+    async fn target_for(&self, span: &ExtentSpan) -> Result<Target, String> {
+        let placement = self.placement().await.map_err(|failure| failure.to_string())?;
+        match self.target(&placement, span) {
+            Ok(target) => Ok(target),
+            Err(reason) => {
+                let _ = self.refresh().await;
+                Err(reason)
             }
-            tokio::time::sleep(pause).await;
-            pause = (pause * 2).min(LONGEST_PAUSE);
         }
+    }
+
+    async fn retry_after(
+        &self,
+        refresh: bool,
+        reason: String,
+        backoff: &mut Backoff,
+    ) -> Result<(), ClientFailure> {
+        if refresh {
+            let _ = self.refresh().await;
+        }
+        backoff.wait(reason).await
     }
 
     pub async fn read(&self, volume: Uuid, offset: u64, length: u64) -> Result<Vec<u8>, ClientFailure> {
@@ -168,21 +173,26 @@ impl ExtentClient {
     }
 
     async fn read_span(&self, span: &ExtentSpan) -> Result<Bytes, ClientFailure> {
-        self.with_retries(span, async |target: &Target| {
-            let request = ClientRead {
-                stamp: target.stamp.clone(),
-                extent: span.extent,
-                offset: span.offset,
-                length: span.length,
+        let mut backoff = Backoff::new();
+        loop {
+            let (refresh, reason) = match self.target_for(span).await {
+                Ok(target) => {
+                    let request = ClientRead {
+                        stamp: target.stamp.clone(),
+                        extent: span.extent,
+                        offset: span.offset,
+                        length: span.length,
+                    };
+                    match self.send(&target, paths::CLIENT_READ, &request, Bytes::new()).await {
+                        Ok(reply) if reply.status == StatusCode::OK => return Ok(reply.body),
+                        Ok(reply) => judge(&reply)?,
+                        Err(reason) => (true, reason),
+                    }
+                }
+                Err(reason) => (false, reason),
             };
-            let reply = self.send(target, paths::CLIENT_READ, &request, Bytes::new()).await;
-            Ok(match reply {
-                Ok(reply) if reply.status == StatusCode::OK => Attempt::Finished(reply.body),
-                Ok(reply) => judge(&reply)?,
-                Err(reason) => Attempt::Retry { refresh: true, reason },
-            })
-        })
-        .await
+            self.retry_after(refresh, reason, &mut backoff).await?;
+        }
     }
 
     pub async fn write(&self, volume: Uuid, offset: u64, data: &[u8]) -> Result<(), ClientFailure> {
@@ -197,22 +207,25 @@ impl ExtentClient {
     }
 
     async fn write_span(&self, span: &ExtentSpan, part: Bytes) -> Result<(), ClientFailure> {
-        self.with_retries(span, async |target: &Target| {
-            let request =
-                ClientWrite { stamp: target.stamp.clone(), extent: span.extent, offset: span.offset };
-            Ok(match self.send(target, paths::CLIENT_WRITE, &request, part.clone()).await {
-                Ok(reply) => match serde_json::from_slice::<Outcome>(&reply.body) {
-                    Ok(Outcome::Done) => Attempt::Finished(()),
-                    Ok(Outcome::Refused(refusal)) => retry_or_fail(refusal)?,
-                    Err(_) => Attempt::Retry {
-                        refresh: false,
-                        reason: format!("the primary answered {}", reply.status),
-                    },
-                },
-                Err(reason) => Attempt::Retry { refresh: true, reason },
-            })
-        })
-        .await
+        let mut backoff = Backoff::new();
+        loop {
+            let (refresh, reason) = match self.target_for(span).await {
+                Ok(target) => {
+                    let request =
+                        ClientWrite { stamp: target.stamp.clone(), extent: span.extent, offset: span.offset };
+                    match self.send(&target, paths::CLIENT_WRITE, &request, part.clone()).await {
+                        Ok(reply) => match serde_json::from_slice::<Outcome>(&reply.body) {
+                            Ok(Outcome::Done) => return Ok(()),
+                            Ok(Outcome::Refused(refusal)) => retry_or_fail(refusal)?,
+                            Err(_) => (false, format!("the primary answered {}", reply.status)),
+                        },
+                        Err(reason) => (true, reason),
+                    }
+                }
+                Err(reason) => (false, reason),
+            };
+            self.retry_after(refresh, reason, &mut backoff).await?;
+        }
     }
 
     async fn send(
@@ -261,7 +274,7 @@ impl ExtentClient {
     }
 }
 
-fn retry_or_fail<T>(refusal: Refusal) -> Result<Attempt<T>, ClientFailure> {
+fn retry_or_fail(refusal: Refusal) -> Result<(bool, String), ClientFailure> {
     if !refusal.is_retryable() {
         return Err(ClientFailure::Refused(refusal));
     }
@@ -269,14 +282,12 @@ fn retry_or_fail<T>(refusal: Refusal) -> Result<Attempt<T>, ClientFailure> {
         refusal,
         Refusal::NewerEpoch { .. } | Refusal::NotPrimary { .. } | Refusal::NotMember { .. }
     );
-    Ok(Attempt::Retry { refresh, reason: refusal.to_string() })
+    Ok((refresh, refusal.to_string()))
 }
 
-fn judge<T>(reply: &Reply) -> Result<Attempt<T>, ClientFailure> {
+fn judge(reply: &Reply) -> Result<(bool, String), ClientFailure> {
     match serde_json::from_slice::<Outcome>(&reply.body) {
         Ok(Outcome::Refused(refusal)) => retry_or_fail(refusal),
-        Ok(Outcome::Done) | Err(_) => {
-            Ok(Attempt::Retry { refresh: false, reason: format!("the primary answered {}", reply.status) })
-        }
+        Ok(Outcome::Done) | Err(_) => Ok((false, format!("the primary answered {}", reply.status))),
     }
 }

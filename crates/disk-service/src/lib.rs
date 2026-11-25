@@ -1,10 +1,16 @@
+pub mod adapters;
+pub mod attacher;
 pub mod client;
+pub mod device;
 pub mod disk;
 pub mod extents;
 pub mod http_peers;
 pub mod label;
+pub mod local;
 pub mod locks;
 pub mod placement;
 pub mod probe;
+pub mod provider;
+pub mod role;
 pub mod server;
 pub mod transport;

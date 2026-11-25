@@ -18,7 +18,7 @@ pub const DISK_HEADER: &str = "x-amafu-disk";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct NodeIdentity {
     pub certificate_pem: String,
     pub private_key_pem: String,
