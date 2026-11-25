@@ -384,8 +384,19 @@ $neutral: #999;
   }
 }
 
-.p-panel__logo-name {
-  color: #fff;
+.p-panel__logo {
+  align-items: flex-start;
+  margin-top: 0;
+
+  .p-panel__logo-icon {
+    height: 2.25rem;
+    width: 1.5rem;
+  }
+
+  .p-panel__logo-name {
+    color: #fff;
+    margin-top: 1.25rem;
+  }
 }
 
 .rule-editor__add {
