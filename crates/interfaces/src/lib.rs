@@ -13,6 +13,7 @@ pub mod images;
 pub mod juju;
 pub mod kubernetes;
 pub mod lease;
+pub mod local_disks;
 pub mod lxd;
 pub mod network;
 pub mod node_image;
@@ -45,6 +46,7 @@ pub use juju::{
 };
 pub use kubernetes::{DrainState, KubernetesEndpoint, KubernetesPlatform, NodeRole};
 pub use lease::{HeldLease, Leases};
+pub use local_disks::{DiskAvailability, LocalDisks, ProbedDisk};
 pub use lxd::{LXD_PORT, LxdEndpoint, LxdPlatform};
 pub use network::{
     Datapath, FloatingAddress, GuestSighting, LeasedGuest, LocalServices, NodeNetworkState, Port, PortKey,

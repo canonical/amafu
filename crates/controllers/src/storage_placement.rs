@@ -1,0 +1,497 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::net::SocketAddrV4;
+use std::sync::Arc;
+use std::time::Duration;
+
+use amafu_blockstore::EXTENT_BYTES;
+use amafu_blockstore::capacity::{DiskUsage, backend_status};
+use amafu_blockstore::membership::{self, GroupView};
+use amafu_blockstore::placement::{Candidate, failure_domains, place};
+use amafu_blockstore::protocol::DISK_SERVICE_PORT;
+use amafu_domain::durability::Durability;
+use amafu_domain::kinds::block_device::{BlockDevice, DeviceState, DiskId};
+use amafu_domain::kinds::node::Node;
+use amafu_domain::kinds::storage_backend::{DistributedStatus, StorageBackend, StorageProviderSpecification};
+use amafu_domain::kinds::storage_placement::{
+    MemberRole, PlacedDisk, StoragePlacement, StoragePlacementSpecification,
+};
+use amafu_domain::{Change, Object, ObjectId, ObjectName, ObjectReference};
+use amafu_interfaces::objects::{apply, get, list, remove};
+use amafu_interfaces::{ActionError, Clock, Consistency, Store};
+use amafu_reconciler::{Controller, KeyMapping, WatchedKind};
+use time::OffsetDateTime;
+
+pub const REACHABLE_WITHIN: Duration = Duration::from_secs(15);
+pub const FAILURE_GRACE: Duration = Duration::from_secs(600);
+const RECOVERY_BUDGET: usize = 32;
+const GIBIBYTE: u64 = 1 << 30;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlacementObservation {
+    pub backend: Option<Object<StorageBackend>>,
+    pub devices: Vec<Object<BlockDevice>>,
+    pub nodes: Vec<Object<Node>>,
+    pub placement: Option<Object<StoragePlacement>>,
+    pub now: OffsetDateTime,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PlacementAction {
+    Create(StoragePlacementSpecification),
+    Update { generation: u64, specification: StoragePlacementSpecification },
+    ReportCapacity { observed_generation: u64, status: DistributedStatus },
+    Remove,
+}
+
+#[derive(Debug, Clone)]
+struct DiskState {
+    placed: PlacedDisk,
+    is_reachable: bool,
+    is_wanted: bool,
+    candidate: Candidate,
+}
+
+fn age(now: OffsetDateTime, then: Option<OffsetDateTime>) -> Duration {
+    then.and_then(|then| Duration::try_from(now - then).ok()).unwrap_or(Duration::MAX)
+}
+
+fn distributed_settings(backend: &Object<StorageBackend>) -> Option<(&[ObjectName], Durability)> {
+    match &backend.specification.provider {
+        StorageProviderSpecification::Distributed { devices, durability, .. } => Some((devices, *durability)),
+        _ => None,
+    }
+}
+
+fn disk_states(
+    observation: &PlacementObservation,
+    backend: &Object<StorageBackend>,
+    listed: &[ObjectName],
+) -> BTreeMap<DiskId, DiskState> {
+    let mut states = BTreeMap::new();
+    for device in &observation.devices {
+        let DeviceState::Claimed { backend: owner, disk } = &device.status.state else {
+            continue;
+        };
+        if *owner != backend.metadata.name {
+            continue;
+        }
+        let node = observation
+            .nodes
+            .iter()
+            .find(|node| node.metadata.name.as_str() == device.specification.node.as_str());
+        let failure_domain = node
+            .and_then(|node| node.specification.zone.as_ref().map(ToString::to_string))
+            .unwrap_or_else(|| device.specification.node.to_string());
+        let address = node
+            .and_then(|node| node.status.storage_address.or(node.status.underlay_address))
+            .map(|address| SocketAddrV4::new(address, DISK_SERVICE_PORT));
+        let heartbeat_age = age(observation.now, device.status.last_heartbeat);
+        let is_reachable = heartbeat_age < REACHABLE_WITHIN;
+        let weight = u32::try_from((device.specification.size_bytes / GIBIBYTE).max(1)).unwrap_or(u32::MAX);
+        let placed = PlacedDisk {
+            device: device.metadata.name.clone(),
+            node: device.specification.node.clone(),
+            failure_domain: failure_domain.clone(),
+            weight: u64::from(weight),
+            address,
+            is_reachable,
+        };
+        let is_wanted = listed.contains(&device.metadata.name) && heartbeat_age < FAILURE_GRACE;
+        states.insert(
+            *disk,
+            DiskState {
+                placed,
+                is_reachable,
+                is_wanted,
+                candidate: Candidate { disk: *disk, failure_domain, weight },
+            },
+        );
+    }
+    states
+}
+
+fn initial_placement(
+    groups: u32,
+    durability: Durability,
+    states: &BTreeMap<DiskId, DiskState>,
+) -> Option<StoragePlacementSpecification> {
+    let candidates: Vec<Candidate> = states
+        .values()
+        .filter(|state| state.is_wanted && state.is_reachable)
+        .map(|state| state.candidate.clone())
+        .collect();
+    if failure_domains(&candidates) < durability.failure_domains_needed() {
+        return None;
+    }
+    Some(StoragePlacementSpecification {
+        durability,
+        disks: states.iter().map(|(disk, state)| (*disk, state.placed.clone())).collect(),
+        groups: (0..groups)
+            .map(|group| membership::initial(&place(group, &candidates, durability.pieces())))
+            .collect(),
+        revoked_nodes: BTreeMap::new(),
+    })
+}
+
+fn next_placement(
+    current: &StoragePlacementSpecification,
+    durability: Durability,
+    states: &BTreeMap<DiskId, DiskState>,
+) -> StoragePlacementSpecification {
+    let candidates: Vec<Candidate> =
+        states.values().filter(|state| state.is_wanted).map(|state| state.candidate.clone()).collect();
+    let reachable: BTreeSet<DiskId> =
+        states.iter().filter(|(_, state)| state.is_reachable).map(|(disk, _)| *disk).collect();
+    let pieces = durability.pieces();
+    let mut next = current.clone();
+    next.durability = durability;
+    let mut recovering =
+        current.groups.iter().filter(|group| group.recovering_members().next().is_some()).count();
+    let mut order: Vec<usize> = (0..current.groups.len()).collect();
+    order.sort_by_key(|index| current.groups[*index].active_members().count());
+    for index in order {
+        let group_number = u32::try_from(index).unwrap_or(u32::MAX);
+        let wanted = place(group_number, &candidates, pieces);
+        let was_recovering = current.groups[index].recovering_members().next().is_some();
+        let view = GroupView {
+            wanted: &wanted,
+            pieces,
+            reachable: &reachable,
+            may_add_members: was_recovering || recovering < RECOVERY_BUDGET,
+        };
+        let group = membership::next(&current.groups[index], &view);
+        if !was_recovering && group.members.iter().any(|member| member.role == MemberRole::Recovering) {
+            recovering += 1;
+        }
+        next.groups[index] = group;
+    }
+    let members: BTreeSet<DiskId> =
+        next.groups.iter().flat_map(|group| group.members.iter().map(|member| member.disk)).collect();
+    next.disks = states
+        .iter()
+        .filter(|(disk, state)| state.is_wanted || members.contains(disk))
+        .map(|(disk, state)| (*disk, state.placed.clone()))
+        .collect();
+    for disk in &members {
+        if let Some(previous) = current.disks.get(disk)
+            && !next.disks.contains_key(disk)
+        {
+            next.disks.insert(*disk, PlacedDisk { is_reachable: false, ..previous.clone() });
+        }
+    }
+    next
+}
+
+fn usage(observation: &PlacementObservation, placement: &StoragePlacementSpecification) -> Vec<DiskUsage> {
+    observation
+        .devices
+        .iter()
+        .filter_map(|device| {
+            let disk = device.status.claimed_disk()?;
+            placement.disks.contains_key(&disk).then(|| DiskUsage {
+                disk,
+                capacity_bytes: device.status.extent_slots * EXTENT_BYTES,
+                used_bytes: device.status.used_extent_slots * EXTENT_BYTES,
+            })
+        })
+        .collect()
+}
+
+#[must_use]
+pub fn plan_placement(observation: &PlacementObservation) -> Vec<PlacementAction> {
+    let Some(backend) = observation.backend.as_ref().filter(|backend| !backend.metadata.is_deleting) else {
+        return if observation.backend.is_none() && observation.placement.is_some() {
+            vec![PlacementAction::Remove]
+        } else {
+            Vec::new()
+        };
+    };
+    let Some((listed, durability)) = distributed_settings(backend) else {
+        return Vec::new();
+    };
+    let states = disk_states(observation, backend, listed);
+    let groups = match &backend.specification.provider {
+        StorageProviderSpecification::Distributed { placement_groups, .. } => *placement_groups,
+        _ => 0,
+    };
+    let mut actions = Vec::new();
+    let wanted = match &observation.placement {
+        None => match initial_placement(groups, durability, &states) {
+            Some(specification) => {
+                actions.push(PlacementAction::Create(specification.clone()));
+                specification
+            }
+            None => return actions,
+        },
+        Some(current) => {
+            let specification = next_placement(&current.specification, durability, &states);
+            if specification != current.specification {
+                actions.push(PlacementAction::Update {
+                    generation: current.metadata.generation,
+                    specification: specification.clone(),
+                });
+            }
+            specification
+        }
+    };
+    let status = backend_status(&wanted, &usage(observation, &wanted));
+    if backend.status.distributed.as_ref() != Some(&status) {
+        actions.push(PlacementAction::ReportCapacity {
+            observed_generation: backend.metadata.generation,
+            status,
+        });
+    }
+    actions
+}
+
+pub struct StoragePlacementController {
+    store: Arc<dyn Store>,
+    clock: Arc<dyn Clock>,
+}
+
+impl StoragePlacementController {
+    #[must_use]
+    pub fn new(store: Arc<dyn Store>, clock: Arc<dyn Clock>) -> Self {
+        Self { store, clock }
+    }
+
+    fn placement_reference(backend: &ObjectReference) -> ObjectReference {
+        ObjectReference::of::<StoragePlacement>(None, backend.name.clone())
+    }
+}
+
+impl Controller for StoragePlacementController {
+    type Key = ObjectReference;
+    type Observation = PlacementObservation;
+    type Action = PlacementAction;
+
+    const NAME: &'static str = "storage-placement";
+    const WATCHES: &'static [WatchedKind<ObjectReference>] = &[
+        WatchedKind {
+            kind: "StorageBackend",
+            mapping: KeyMapping::ObjectKey(|reference| Some(reference.clone())),
+        },
+        WatchedKind { kind: "BlockDevice", mapping: KeyMapping::EveryKey },
+        WatchedKind { kind: "Node", mapping: KeyMapping::EveryKey },
+    ];
+
+    async fn discover_keys(&self) -> Result<Vec<ObjectReference>, ActionError> {
+        let store = self.store.as_ref();
+        let mut keys: BTreeSet<ObjectReference> =
+            list::<StorageBackend>(store, None, Consistency::Linearizable)
+                .await?
+                .iter()
+                .filter(|backend| distributed_settings(backend).is_some())
+                .map(Object::reference)
+                .collect();
+        for placement in list::<StoragePlacement>(store, None, Consistency::Linearizable).await? {
+            keys.insert(ObjectReference::of::<StorageBackend>(None, placement.metadata.name.clone()));
+        }
+        Ok(keys.into_iter().collect())
+    }
+
+    async fn observe(&self, key: &ObjectReference) -> Result<PlacementObservation, ActionError> {
+        let store = self.store.as_ref();
+        Ok(PlacementObservation {
+            backend: get::<StorageBackend>(store, key, Consistency::Linearizable).await?,
+            devices: list::<BlockDevice>(store, None, Consistency::Linearizable).await?,
+            nodes: list::<Node>(store, None, Consistency::Linearizable).await?,
+            placement: get::<StoragePlacement>(
+                store,
+                &Self::placement_reference(key),
+                Consistency::Linearizable,
+            )
+            .await?,
+            now: self.clock.now(),
+        })
+    }
+
+    fn plan(&self, observation: &PlacementObservation) -> Vec<PlacementAction> {
+        plan_placement(observation)
+    }
+
+    async fn apply(&self, key: &ObjectReference, action: PlacementAction) -> Result<(), ActionError> {
+        let store = self.store.as_ref();
+        let reference = Self::placement_reference(key);
+        match action {
+            PlacementAction::Create(specification) => {
+                let change = Change::Create {
+                    id: ObjectId::from_uuid(uuid::Uuid::new_v4()),
+                    name: key.name.clone(),
+                    project: None,
+                    labels: BTreeMap::new(),
+                    specification,
+                };
+                apply::<StoragePlacement>(store, &reference, change).await?;
+                tracing::info!(backend = %key.name, "the distributed backend has its first placement");
+            }
+            PlacementAction::Update { generation, specification } => {
+                let change =
+                    Change::UpdateSpecification { expected_generation: Some(generation), specification };
+                apply::<StoragePlacement>(store, &reference, change).await?;
+            }
+            PlacementAction::ReportCapacity { observed_generation, status } => {
+                if let Some(backend) = get::<StorageBackend>(store, key, Consistency::Linearizable).await? {
+                    let status = amafu_domain::kinds::storage_backend::StorageBackendStatus {
+                        distributed: Some(status),
+                        ..backend.status
+                    };
+                    apply::<StorageBackend>(store, key, Change::UpdateStatus { observed_generation, status })
+                        .await?;
+                }
+            }
+            PlacementAction::Remove => remove::<StoragePlacement>(store, &reference).await?,
+        }
+        Ok(())
+    }
+
+    fn revisit_after(&self, _observation: &PlacementObservation) -> Option<Duration> {
+        Some(Duration::from_secs(2))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use amafu_domain::NodeName;
+    use amafu_domain::kinds::block_device::{BlockDeviceSpecification, BlockDeviceStatus};
+    use amafu_domain::kinds::node::{NodeSpecification, NodeStatus};
+    use amafu_domain::kinds::storage_backend::{StorageBackendSpecification, StorageBackendStatus};
+    use amafu_domain::kinds::storage_placement::GroupHealth;
+
+    use super::*;
+    use crate::testing::metadata;
+
+    const GROUPS: u32 = 16;
+
+    fn now() -> OffsetDateTime {
+        OffsetDateTime::UNIX_EPOCH + Duration::from_secs(10_000)
+    }
+
+    fn backend(devices: &[&str]) -> Object<StorageBackend> {
+        Object {
+            metadata: metadata("pool", None),
+            specification: StorageBackendSpecification {
+                provider: StorageProviderSpecification::Distributed {
+                    devices: devices.iter().map(|name| ObjectName::new(*name).unwrap()).collect(),
+                    durability: Durability::default(),
+                    placement_groups: GROUPS,
+                },
+            },
+            status: StorageBackendStatus::default(),
+        }
+    }
+
+    fn device(number: u128, heartbeat_age: Duration) -> Object<BlockDevice> {
+        Object {
+            metadata: metadata(&format!("disk-{number}"), None),
+            specification: BlockDeviceSpecification {
+                node: NodeName::new(format!("node-{number}")).unwrap(),
+                path: format!("/dev/disk/by-id/scsi-{number}"),
+                size_bytes: 20 << 30,
+                model: String::new(),
+                serial: String::new(),
+                is_rotational: false,
+            },
+            status: BlockDeviceStatus {
+                state: DeviceState::Claimed {
+                    backend: ObjectName::new("pool").unwrap(),
+                    disk: DiskId(uuid::Uuid::from_u128(number)),
+                },
+                last_heartbeat: Some(now() - heartbeat_age),
+                extent_slots: 5000,
+                used_extent_slots: 0,
+            },
+        }
+    }
+
+    fn node(number: u128) -> Object<Node> {
+        Object {
+            metadata: metadata(&format!("node-{number}"), None),
+            specification: NodeSpecification::default(),
+            status: NodeStatus {
+                storage_address: Some(std::net::Ipv4Addr::new(10, 20, 0, 10 + u8::try_from(number).unwrap())),
+                ..NodeStatus::default()
+            },
+        }
+    }
+
+    fn observation(
+        devices: Vec<Object<BlockDevice>>,
+        placement: Option<Object<StoragePlacement>>,
+    ) -> PlacementObservation {
+        PlacementObservation {
+            backend: Some(backend(&["disk-1", "disk-2", "disk-3"])),
+            devices,
+            nodes: (1..=3).map(node).collect(),
+            placement,
+            now: now(),
+        }
+    }
+
+    fn created(observation: &PlacementObservation) -> Object<StoragePlacement> {
+        let Some(PlacementAction::Create(specification)) = plan_placement(observation).into_iter().next()
+        else {
+            panic!("the placement must be created");
+        };
+        Object { metadata: metadata("pool", None), specification, status: Default::default() }
+    }
+
+    fn fresh() -> Duration {
+        Duration::from_secs(1)
+    }
+
+    #[test]
+    fn the_placement_waits_for_three_failure_domains() {
+        let two = observation(vec![device(1, fresh()), device(2, fresh())], None);
+        assert_eq!(plan_placement(&two), Vec::new());
+        let three = observation(vec![device(1, fresh()), device(2, fresh()), device(3, fresh())], None);
+        let placement = created(&three);
+        assert_eq!(placement.specification.groups.len(), 16);
+        assert!(placement.specification.groups.iter().all(|group| group.health(3) == GroupHealth::Healthy));
+        assert_eq!(
+            placement.specification.disks.values().next().unwrap().address.unwrap().port(),
+            DISK_SERVICE_PORT
+        );
+    }
+
+    #[test]
+    fn a_silent_disk_is_demoted_but_stays_wanted_through_the_grace_period() {
+        let placement =
+            created(&observation(vec![device(1, fresh()), device(2, fresh()), device(3, fresh())], None));
+        let silent = observation(
+            vec![device(1, fresh()), device(2, fresh()), device(3, Duration::from_secs(60))],
+            Some(placement),
+        );
+        let Some(PlacementAction::Update { specification, .. }) = plan_placement(&silent).into_iter().next()
+        else {
+            panic!("the placement must change");
+        };
+        let disk_3 = DiskId(uuid::Uuid::from_u128(3));
+        assert!(
+            specification.groups.iter().all(|group| group.role_of(disk_3) == Some(MemberRole::Recovering))
+        );
+        assert!(specification.disks.contains_key(&disk_3));
+        assert!(!specification.disks[&disk_3].is_reachable);
+    }
+
+    #[test]
+    fn the_backend_reports_its_capacity_and_group_health() {
+        let observed = observation(vec![device(1, fresh()), device(2, fresh()), device(3, fresh())], None);
+        let report = plan_placement(&observed).into_iter().find_map(|action| match action {
+            PlacementAction::ReportCapacity { status, .. } => Some(status),
+            _ => None,
+        });
+        let status = report.unwrap();
+        assert_eq!(status.raw_bytes, 3 * 5000 * EXTENT_BYTES);
+        assert_eq!(status.usable_bytes, 5000 * EXTENT_BYTES);
+        assert_eq!(status.healthy_groups, 16);
+    }
+
+    #[test]
+    fn a_deleted_backend_takes_its_placement_with_it() {
+        let placement =
+            created(&observation(vec![device(1, fresh()), device(2, fresh()), device(3, fresh())], None));
+        let gone = PlacementObservation { backend: None, ..observation(Vec::new(), Some(placement)) };
+        assert_eq!(plan_placement(&gone), vec![PlacementAction::Remove]);
+    }
+}

@@ -1,6 +1,7 @@
 pub mod address_allocation;
 pub mod audit_export;
 pub mod authorized_keys;
+pub mod block_devices;
 pub mod boot_slots;
 pub mod cluster_image;
 pub mod compute;
@@ -23,6 +24,7 @@ pub mod root_volumes;
 pub mod scheduling;
 pub mod signing_keys;
 pub mod storage_backend;
+pub mod storage_placement;
 #[cfg(test)]
 mod testing;
 pub mod volume;

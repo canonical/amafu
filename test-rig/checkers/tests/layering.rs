@@ -15,7 +15,14 @@ const ALLOWED: &[(&str, &[&str])] = &[
     ("amafu-ssh-key-pair", &[]),
     (
         "amafu-controllers",
-        &["amafu-domain", "amafu-interfaces", "amafu-reconciler", "amafu-scheduler", "amafu-token-issuer"],
+        &[
+            "amafu-blockstore",
+            "amafu-domain",
+            "amafu-interfaces",
+            "amafu-reconciler",
+            "amafu-scheduler",
+            "amafu-token-issuer",
+        ],
     ),
     ("amafu-state", &["amafu-domain", "amafu-interfaces", "amafu-system"]),
     ("amafu-hypervisor", &["amafu-domain", "amafu-guest-agent", "amafu-interfaces"]),
