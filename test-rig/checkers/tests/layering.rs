@@ -69,10 +69,12 @@ const ALLOWED: &[(&str, &[&str])] = &[
         &[
             "amafu-api",
             "amafu-audit-export",
+            "amafu-blockstore",
             "amafu-boot-slots",
             "amafu-cluster-address",
             "amafu-controllers",
             "amafu-dashboard",
+            "amafu-disk-service",
             "amafu-domain",
             "amafu-hypervisor",
             "amafu-image-catalog",

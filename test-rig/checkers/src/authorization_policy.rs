@@ -12,6 +12,7 @@ const EVERY_VERB: &[Verb] = &[Get, List, Watch, Create, Update, Delete];
 const READ: &[Verb] = &[Get, List, Watch];
 const READ_AND_UPDATE: &[Verb] = &[Get, List, Watch, Update];
 const NOTHING: &[Verb] = &[];
+const READ_AND_DELETE: &[Verb] = &[Get, List, Watch, Delete];
 const WRITE_ONLY: &[Verb] = &[Create, Update, Delete];
 
 const TABLE: &[Row] = &[
@@ -97,22 +98,22 @@ const TABLE: &[Row] = &[
     Row { role: Operator, kind: "Node", in_own_project: READ_AND_UPDATE, in_other_project: READ_AND_UPDATE },
     Row { role: Member, kind: "Node", in_own_project: NOTHING, in_other_project: NOTHING },
     Row { role: Viewer, kind: "Node", in_own_project: NOTHING, in_other_project: NOTHING },
-    Row { role: Admin, kind: "BlockDevice", in_own_project: EVERY_VERB, in_other_project: EVERY_VERB },
     Row {
-        role: Operator,
+        role: Admin,
         kind: "BlockDevice",
-        in_own_project: READ_AND_UPDATE,
-        in_other_project: READ_AND_UPDATE,
+        in_own_project: READ_AND_DELETE,
+        in_other_project: READ_AND_DELETE,
     },
+    Row { role: Operator, kind: "BlockDevice", in_own_project: READ, in_other_project: READ },
     Row { role: Member, kind: "BlockDevice", in_own_project: NOTHING, in_other_project: NOTHING },
     Row { role: Viewer, kind: "BlockDevice", in_own_project: NOTHING, in_other_project: NOTHING },
-    Row { role: Admin, kind: "StoragePlacement", in_own_project: EVERY_VERB, in_other_project: EVERY_VERB },
     Row {
-        role: Operator,
+        role: Admin,
         kind: "StoragePlacement",
-        in_own_project: READ_AND_UPDATE,
-        in_other_project: READ_AND_UPDATE,
+        in_own_project: READ_AND_DELETE,
+        in_other_project: READ_AND_DELETE,
     },
+    Row { role: Operator, kind: "StoragePlacement", in_own_project: READ, in_other_project: READ },
     Row { role: Member, kind: "StoragePlacement", in_own_project: NOTHING, in_other_project: NOTHING },
     Row { role: Viewer, kind: "StoragePlacement", in_own_project: NOTHING, in_other_project: NOTHING },
     Row { role: Admin, kind: "Vm", in_own_project: EVERY_VERB, in_other_project: EVERY_VERB },
