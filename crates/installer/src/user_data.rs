@@ -39,13 +39,17 @@ umount "${work}/esp"
 sync
 put_amafu_first() {
     command -v efibootmgr > /dev/null || DEBIAN_FRONTEND=noninteractive apt-get install --yes --quiet efibootmgr
-    for entry in $(efibootmgr | awk '/ Amafu$/ { print substr($1, 5, 4) }'); do
+    for entry in $(amafu_entries); do
         efibootmgr --quiet --delete-bootnum --bootnum "${entry}"
     done
     efibootmgr --quiet --create --disk "${disk}" --part 1 --label Amafu --loader '\EFI\BOOT\BOOTX64.EFI'
-    amafu_entry="$(efibootmgr | awk '/ Amafu$/ { print substr($1, 5, 4); exit }')"
+    amafu_entry="$(amafu_entries | head -n 1)"
+    [ -n "${amafu_entry}" ] || return 1
     others="$(efibootmgr | awk -F': ' '/^BootOrder/ { print $2 }' | tr ',' '\n' | grep -v "^${amafu_entry}$" | paste -sd, -)"
     efibootmgr --quiet --bootorder "${amafu_entry}${others:+,${others}}"
+}
+amafu_entries() {
+    efibootmgr | awk -F '\t' '$1 ~ /^Boot[0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f]\*? +Amafu$/ { print substr($1, 5, 4) }'
 }
 if ! put_amafu_first; then
     echo "amafu installer: the firmware boot order could not be changed, so ${AMAFU_NODE} would boot this installer again"
@@ -102,6 +106,25 @@ mod tests {
     fn a_boot_order_that_cannot_be_set_stops_the_install() {
         assert!(SCRIPT.contains("if ! put_amafu_first; then"));
         assert!(!SCRIPT.contains("put_amafu_first ||"));
+    }
+
+    fn amafu_entries(listing: &str) -> String {
+        let start = SCRIPT.find("amafu_entries() {").unwrap();
+        let end = start + SCRIPT[start..].find("\n}\n").unwrap() + 3;
+        let program =
+            format!("efibootmgr() {{ printf '%s' \"$LISTING\"; }}\n{}amafu_entries", &SCRIPT[start..end]);
+        let output =
+            std::process::Command::new("sh").arg("-c").arg(program).env("LISTING", listing).output().unwrap();
+        String::from_utf8(output.stdout).unwrap()
+    }
+
+    #[test]
+    fn amafu_boot_entries_are_found_whether_or_not_the_listing_shows_device_paths() {
+        let short = "BootCurrent: 0001\nBootOrder: 0007,0001\nBoot0001* UEFI PXEv4\nBoot0007* Amafu\n";
+        assert_eq!(amafu_entries(short), "0007\n");
+        let long = "BootOrder: 0007,0001\nBoot0001* UEFI PXEv4\tPciRoot(0x0)\nBoot0007* Amafu\tHD(1,GPT)/\\EFI\\BOOT\\BOOTX64.EFI\nBoot0008  Amafu\tHD(1,GPT)\n";
+        assert_eq!(amafu_entries(long), "0007\n0008\n");
+        assert_eq!(amafu_entries("Boot0002* Amafu Old\tHD(1)\n"), "");
     }
 
     #[test]
