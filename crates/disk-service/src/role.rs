@@ -145,18 +145,26 @@ async fn heartbeat(service: &DiskService, store: &dyn Store, device: &ObjectName
 }
 
 async fn perform_duties(service: Arc<DiskService>, store: Arc<dyn Store>, device: ObjectName) {
-    let mut duties = tokio::time::interval(DUTIES_INTERVAL);
+    tokio::join!(keep_beating(&service, store.as_ref(), &device), look_after(&service));
+}
+
+async fn keep_beating(service: &DiskService, store: &dyn Store, device: &ObjectName) {
     let mut heartbeats = tokio::time::interval(HEARTBEAT_INTERVAL);
+    loop {
+        heartbeats.tick().await;
+        if let Err(error) = heartbeat(service, store, device).await {
+            tracing::debug!(%error, %device, "the disk heartbeat was not recorded");
+        }
+    }
+}
+
+async fn look_after(service: &DiskService) {
+    let mut duties = tokio::time::interval(DUTIES_INTERVAL);
     let mut scrubbing = tokio::time::interval(SCRUB_PAUSE);
     let mut to_scrub = Vec::new();
     loop {
         tokio::select! {
             _ = duties.tick() => service.look_after_groups().await,
-            _ = heartbeats.tick() => {
-                if let Err(error) = heartbeat(&service, store.as_ref(), &device).await {
-                    tracing::debug!(%error, %device, "the disk heartbeat was not recorded");
-                }
-            }
             _ = scrubbing.tick() => {
                 if to_scrub.is_empty() {
                     to_scrub = service.extents();
