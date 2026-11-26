@@ -1,4 +1,5 @@
 use std::net::SocketAddrV4;
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -7,7 +8,9 @@ use amafu_domain::NodeName;
 use libublk::ctrl::{UblkCtrl, UblkCtrlBuilder};
 use libublk::helpers::IoBuf;
 use libublk::io::{UblkDev, UblkQueue};
-use libublk::{BufDesc, UblkError, UblkFlags};
+use libublk::uring_async::{ublk_reap_io_events_with_update_queue, ublk_wake_task};
+use libublk::{BufDesc, UblkError, UblkFlags, with_task_io_ring, with_task_io_ring_mut};
+use rustix::event::EventfdFlags;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -90,13 +93,54 @@ impl Backing {
     }
 }
 
-async fn serve_tag(queue: &UblkQueue<'_>, tag: u16, backing: Backing) -> Result<(), UblkError> {
+struct Wakeup {
+    event: smol::Async<OwnedFd>,
+}
+
+impl Wakeup {
+    fn new() -> std::io::Result<Self> {
+        let event = rustix::event::eventfd(0, EventfdFlags::NONBLOCK | EventfdFlags::CLOEXEC)?;
+        with_task_io_ring(|ring| ring.submitter().register_eventfd(event.as_raw_fd()))?;
+        Ok(Self { event: smol::Async::new(event)? })
+    }
+
+    fn signal(&self) {
+        let _ = rustix::io::write(self.event.get_ref(), &1_u64.to_ne_bytes());
+    }
+
+    async fn wait(&self) {
+        let mut count = [0_u8; 8];
+        if rustix::io::read(self.event.get_ref(), &mut count).is_err() {
+            let _ = self.event.readable().await;
+            let _ = rustix::io::read(self.event.get_ref(), &mut count);
+        }
+    }
+}
+
+async fn serve_tag(
+    queue: &UblkQueue<'_>,
+    tag: u16,
+    backing: Backing,
+    wakeup: Rc<Wakeup>,
+) -> Result<(), UblkError> {
     let mut buffer = IoBuf::<u8>::new(queue.dev.dev_info.max_io_buf_bytes as usize);
     queue.submit_io_prep_cmd(tag, BufDesc::Slice(buffer.as_slice()), 0, Some(&buffer)).await?;
     loop {
         let result = backing.handle(queue, tag, &mut buffer).await;
+        wakeup.signal();
         queue.submit_io_commit_cmd(tag, BufDesc::Slice(buffer.as_slice()), result).await?;
     }
+}
+
+async fn wait_for_commands_or_answers(queue: &UblkQueue<'_>, wakeup: &Wakeup) -> Result<bool, UblkError> {
+    if queue.is_stopping() {
+        return Err(UblkError::QueueIsDown);
+    }
+    with_task_io_ring_mut(|ring| ring.submit()).map_err(UblkError::IOError)?;
+    if with_task_io_ring_mut(|ring| ring.completion().is_empty()) {
+        wakeup.wait().await;
+    }
+    Ok(false)
 }
 
 fn serve_queue(queue_number: u16, device: &UblkDev, backing: &Backing) {
@@ -107,18 +151,31 @@ fn serve_queue(queue_number: u16, device: &UblkDev, backing: &Backing) {
             return;
         }
     };
+    let wakeup = match Wakeup::new() {
+        Ok(wakeup) => Rc::new(wakeup),
+        Err(error) => {
+            tracing::error!(%error, "the ublk queue cannot be watched");
+            return;
+        }
+    };
     let executor = Rc::new(smol::LocalExecutor::new());
     let tasks: Vec<_> = (0..device.dev_info.queue_depth)
         .map(|tag| {
-            let (queue, backing) = (Rc::clone(&queue), backing.clone());
-            executor.spawn(async move { serve_tag(&queue, tag, backing).await })
+            let (queue, backing, wakeup) = (Rc::clone(&queue), backing.clone(), Rc::clone(&wakeup));
+            executor.spawn(async move { serve_tag(&queue, tag, backing, wakeup).await })
         })
         .collect();
     let driver = Rc::clone(&executor);
     smol::block_on(executor.run(async move {
         let run = || while driver.try_tick() {};
         let done = || tasks.iter().all(smol::Task::is_finished);
-        if let Err(error) = libublk::wait_and_handle_io_events(&queue, Some(20), run, done).await {
+        let wait = || wait_for_commands_or_answers(&queue, &wakeup);
+        let reap = |timed_out| {
+            ublk_reap_io_events_with_update_queue(&queue, timed_out, None, |completion| {
+                ublk_wake_task(completion.user_data(), completion);
+            })
+        };
+        if let Err(error) = libublk::run_uring_tasks(wait, reap, run, done).await {
             tracing::error!(%error, "the ublk queue stopped");
         }
     }));
