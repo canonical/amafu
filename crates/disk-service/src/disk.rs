@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use amafu_blockstore::ExtentAddress;
 use amafu_blockstore::protocol::{
@@ -27,6 +27,7 @@ pub type Answer<T> = Result<T, Refusal>;
 
 const ADOPTION_ATTEMPTS: u32 = 15;
 const ADOPTION_PAUSE: Duration = Duration::from_millis(200);
+const RECOVERY_WARNING_INTERVAL: Duration = Duration::from_secs(60);
 
 type Placement = Arc<StoragePlacementSpecification>;
 
@@ -54,6 +55,7 @@ pub struct DiskService {
     sealed: Mutex<BTreeMap<u32, u64>>,
     extent_locks: KeyedLocks<ExtentAddress>,
     gates: Gates<u32>,
+    last_recovery_warning: Mutex<Option<Instant>>,
 }
 
 impl DiskService {
@@ -74,6 +76,7 @@ impl DiskService {
             sealed: Mutex::default(),
             extent_locks: KeyedLocks::default(),
             gates: Gates::default(),
+            last_recovery_warning: Mutex::default(),
         }
     }
 
@@ -318,6 +321,7 @@ impl DiskService {
             return;
         };
         let mut caught_up = Vec::new();
+        let mut failures = Vec::new();
         for (number, group) in (0_u32..).zip(&placement.groups) {
             if group.primary() != Some(self.me) {
                 continue;
@@ -336,15 +340,32 @@ impl DiskService {
                 match self.catch_up(&placement, promotion).await {
                     Ok(true) => caught_up.push(promotion),
                     Ok(false) => {}
-                    Err(refusal) => {
-                        tracing::debug!(%refusal, group = number, %member, "recovering a copy did not finish this pass");
-                    }
+                    Err(refusal) => failures.push((promotion, refusal)),
                 }
             }
         }
         if let Err(refusal) = self.promote(&placement, &caught_up).await {
-            tracing::debug!(%refusal, copies = caught_up.len(), "promoting recovered copies did not finish this pass");
+            failures.extend(caught_up.iter().map(|promotion| (*promotion, refusal.clone())));
         }
+        self.report_recovery_failures(&failures);
+    }
+
+    fn report_recovery_failures(&self, failures: &[(Promotion, Refusal)]) {
+        let Some((first, refusal)) = failures.first() else {
+            return;
+        };
+        let mut last = self.last_recovery_warning.lock().unwrap_or_else(PoisonError::into_inner);
+        if last.is_some_and(|at| at.elapsed() < RECOVERY_WARNING_INTERVAL) {
+            return;
+        }
+        *last = Some(Instant::now());
+        tracing::warn!(
+            copies = failures.len(),
+            group = first.group,
+            member = %first.disk,
+            %refusal,
+            "copies could not be recovered this pass"
+        );
     }
 
     async fn member_versions(&self, stamp: &Stamp, member: DiskId) -> Answer<ExtentVersions> {
