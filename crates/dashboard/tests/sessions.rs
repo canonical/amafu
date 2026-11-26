@@ -221,7 +221,9 @@ mod sessions {
     async fn the_interface_is_served() {
         let cluster = cluster();
         let instance = &dashboard_instances(&SessionKey::generate_hexadecimal().unwrap(), 1, &cluster)[0];
-        for path in ["/", "/app.js", "/app.css", "/logo.svg", "/icon.svg", "/fonts/ubuntu.woff2", "/virtual-machines"] {
+        for path in
+            ["/", "/app.js", "/app.css", "/logo.svg", "/icon.svg", "/fonts/ubuntu.woff2", "/virtual-machines"]
+        {
             let response =
                 instance.clone().oneshot(Request::get(path).body(Body::empty()).unwrap()).await.unwrap();
             assert_eq!(response.status(), StatusCode::OK, "{path}");
