@@ -62,11 +62,24 @@ fn distributed_settings(backend: &Object<StorageBackend>) -> Option<(&[ObjectNam
     }
 }
 
+fn is_cut_off(disk: DiskId, fresh_reports: &BTreeMap<DiskId, &BTreeSet<DiskId>>) -> bool {
+    let witnesses: Vec<&&BTreeSet<DiskId>> =
+        fresh_reports.iter().filter(|(reporter, _)| **reporter != disk).map(|(_, report)| report).collect();
+    let reporting = witnesses.iter().filter(|report| report.contains(&disk)).count();
+    !witnesses.is_empty() && reporting * 2 > witnesses.len()
+}
+
 fn disk_states(
     observation: &PlacementObservation,
     backend: &Object<StorageBackend>,
     listed: &[ObjectName],
 ) -> BTreeMap<DiskId, DiskState> {
+    let fresh_reports: BTreeMap<DiskId, &BTreeSet<DiskId>> = observation
+        .devices
+        .iter()
+        .filter(|device| age(observation.now, device.status.last_heartbeat) < REACHABLE_WITHIN)
+        .filter_map(|device| Some((device.status.claimed_disk()?, &device.status.unreachable_peers)))
+        .collect();
     let mut states = BTreeMap::new();
     for device in &observation.devices {
         let DeviceState::Claimed { backend: owner, disk } = &device.status.state else {
@@ -86,7 +99,7 @@ fn disk_states(
             .and_then(|node| node.status.storage_address.or(node.status.underlay_address))
             .map(|address| SocketAddrV4::new(address, DISK_SERVICE_PORT));
         let heartbeat_age = age(observation.now, device.status.last_heartbeat);
-        let is_reachable = heartbeat_age < REACHABLE_WITHIN;
+        let is_reachable = heartbeat_age < REACHABLE_WITHIN && !is_cut_off(*disk, &fresh_reports);
         let weight = u32::try_from((device.specification.size_bytes / GIBIBYTE).max(1)).unwrap_or(u32::MAX);
         let placed = PlacedDisk {
             device: device.metadata.name.clone(),
@@ -402,6 +415,7 @@ mod tests {
                 last_heartbeat: Some(now() - heartbeat_age),
                 extent_slots: 5000,
                 used_extent_slots: 0,
+                unreachable_peers: BTreeSet::new(),
             },
         }
     }
@@ -455,6 +469,45 @@ mod tests {
         let observed = observation(vec![device(1, fresh()), device(2, fresh()), ahead], Some(placement));
         assert!(
             !plan_placement(&observed).iter().any(|action| matches!(action, PlacementAction::Update { .. }))
+        );
+    }
+
+    fn reporting(number: u128, unreachable: &[u128]) -> Object<BlockDevice> {
+        let mut device = device(number, fresh());
+        device.status.unreachable_peers =
+            unreachable.iter().map(|peer| DiskId(uuid::Uuid::from_u128(*peer))).collect();
+        device
+    }
+
+    #[test]
+    fn a_disk_the_others_cannot_reach_is_demoted_though_its_heartbeat_is_fresh() {
+        let placement =
+            created(&observation(vec![device(1, fresh()), device(2, fresh()), device(3, fresh())], None));
+        let cut_off =
+            observation(vec![reporting(1, &[3]), reporting(2, &[3]), reporting(3, &[1, 2])], Some(placement));
+        let Some(PlacementAction::Update { specification, .. }) = plan_placement(&cut_off)
+            .into_iter()
+            .find(|action| matches!(action, PlacementAction::Update { .. }))
+        else {
+            panic!("the placement must change");
+        };
+        let reachable =
+            |number: u128| specification.disks[&DiskId(uuid::Uuid::from_u128(number))].is_reachable;
+        assert!(reachable(1) && reachable(2) && !reachable(3));
+        let disk_3 = DiskId(uuid::Uuid::from_u128(3));
+        assert!(
+            specification.groups.iter().all(|group| group.role_of(disk_3) == Some(MemberRole::Recovering))
+        );
+    }
+
+    #[test]
+    fn one_disk_alone_cannot_demote_the_others() {
+        let placement =
+            created(&observation(vec![device(1, fresh()), device(2, fresh()), device(3, fresh())], None));
+        let lonely =
+            observation(vec![reporting(1, &[]), reporting(2, &[]), reporting(3, &[1, 2])], Some(placement));
+        assert!(
+            !plan_placement(&lonely).iter().any(|action| matches!(action, PlacementAction::Update { .. }))
         );
     }
 
