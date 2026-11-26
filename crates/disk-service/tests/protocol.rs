@@ -76,11 +76,13 @@ mod protocol {
     struct LocalPeers {
         services: Mutex<BTreeMap<DiskId, Arc<DiskService>>>,
         down: Mutex<BTreeSet<DiskId>>,
+        calls_to_down_disks: AtomicUsize,
     }
 
     impl LocalPeers {
         fn service(&self, disk: DiskId) -> Result<Arc<DiskService>, PeerError> {
             if self.down.lock().unwrap_or_else(PoisonError::into_inner).contains(&disk) {
+                self.calls_to_down_disks.fetch_add(1, Ordering::SeqCst);
                 return Err(PeerError(format!("{disk} is down")));
             }
             self.services
@@ -387,6 +389,20 @@ mod protocol {
         for disk in returning {
             assert_eq!(cluster.version_on(disk, extent(3)), cluster.version_on(primary, extent(3)));
         }
+    }
+
+    #[tokio::test]
+    async fn writes_skip_a_recovering_copy_the_placement_calls_unreachable() {
+        let cluster = Cluster::of_three().await;
+        let (_, _, primary) = cluster.primary_of(extent(3));
+        let dead = [disk(1), disk(2), disk(3)].into_iter().find(|disk| *disk != primary).unwrap();
+        cluster.take_down(dead);
+        cluster.reconcile().await;
+        let before = cluster.peers.calls_to_down_disks.load(Ordering::SeqCst);
+        for round in 0..5 {
+            cluster.write(extent(3), round).await.unwrap();
+        }
+        assert_eq!(cluster.peers.calls_to_down_disks.load(Ordering::SeqCst), before);
     }
 
     #[tokio::test]

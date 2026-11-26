@@ -194,7 +194,11 @@ impl DiskService {
             offset: request.offset,
             version,
         };
-        let others = group.members.iter().filter(|member| member.disk != self.me);
+        let is_reachable =
+            |disk: &DiskId| placement.disks.get(disk).is_some_and(|placed| placed.is_reachable);
+        let others = group.members.iter().filter(|member| {
+            member.disk != self.me && (member.role == MemberRole::Active || is_reachable(&member.disk))
+        });
         let copies = others.map(|member| {
             let (replicated, data) = (&replicated, data.clone());
             async move { (member.role, self.replicate_to(member.disk, replicated, data).await) }
