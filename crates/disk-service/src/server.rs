@@ -9,7 +9,7 @@ use amafu_blockstore::protocol::{
 use amafu_blockstore::rules::Refusal;
 use amafu_domain::NodeName;
 use amafu_domain::kinds::block_device::DiskId;
-use axum::extract::State;
+use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
@@ -73,6 +73,8 @@ struct ServerState {
     authenticator: Arc<dyn PeerAuthenticator>,
 }
 
+const LARGEST_BODY_BYTES: usize = 5 * 1024 * 1024;
+
 pub fn disk_service_router(registry: Arc<DiskRegistry>, authenticator: Arc<dyn PeerAuthenticator>) -> Router {
     Router::new()
         .route(paths::CLIENT_WRITE, post(client_write))
@@ -85,6 +87,7 @@ pub fn disk_service_router(registry: Arc<DiskRegistry>, authenticator: Arc<dyn P
         .route(paths::ADOPT, post(adopt))
         .route(paths::FORGET_VOLUME, post(forget_volume))
         .route(paths::PLACEMENT, post(placement))
+        .layer(DefaultBodyLimit::max(LARGEST_BODY_BYTES))
         .with_state(ServerState { registry, authenticator })
 }
 
@@ -323,5 +326,34 @@ async fn placement(
     match cache.refresh().await {
         Ok(placement) => Json(placement.as_ref()).into_response(),
         Err(reason) => (StatusCode::SERVICE_UNAVAILABLE, reason).into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use amafu_blockstore::EXTENT_BYTES;
+    use axum::body::Body;
+    use axum::http::Request;
+    use tower::ServiceExt;
+
+    use super::*;
+
+    struct NobodyIsKnown;
+
+    #[async_trait::async_trait]
+    impl PeerAuthenticator for NobodyIsKnown {
+        async fn caller(&self, _peer: &PeerCertificate) -> Result<Caller, String> {
+            Err(String::from("unknown"))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_whole_extent_fits_in_one_request() {
+        let router = disk_service_router(Arc::default(), Arc::new(NobodyIsKnown))
+            .layer(Extension(PeerCertificate(None)));
+        let extent = vec![0_u8; usize::try_from(EXTENT_BYTES).unwrap()];
+        let request = Request::post(paths::WHOLE_EXTENT).body(Body::from(extent)).unwrap();
+        let response = router.oneshot(request).await.unwrap();
+        assert_ne!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
     }
 }
