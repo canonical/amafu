@@ -361,6 +361,35 @@ mod protocol {
     }
 
     #[tokio::test]
+    async fn two_copies_returning_to_the_same_group_are_both_promoted() {
+        let cluster = Cluster::of_three().await;
+        let (_, _, primary) = cluster.primary_of(extent(3));
+        let returning: Vec<DiskId> =
+            [disk(1), disk(2), disk(3)].into_iter().filter(|disk| *disk != primary).collect();
+        for disk in &returning {
+            cluster.take_down(*disk);
+        }
+        cluster.reconcile().await;
+        cluster.write(extent(3), 7).await.unwrap();
+        for disk in &returning {
+            cluster.bring_back(*disk);
+        }
+        cluster.reconcile().await;
+        for _ in 0..3 {
+            for member in [disk(1), disk(2), disk(3)] {
+                tokio::time::timeout(Duration::from_secs(30), cluster.service(member).look_after_groups())
+                    .await
+                    .expect("a recovery pass must finish");
+            }
+        }
+        let placement = cluster.placement.get();
+        assert!(placement.groups.iter().all(|group| group.active_members().count() == 3));
+        for disk in returning {
+            assert_eq!(cluster.version_on(disk, extent(3)), cluster.version_on(primary, extent(3)));
+        }
+    }
+
+    #[tokio::test]
     async fn a_damaged_block_is_repaired_from_another_copy_when_it_is_read() {
         let cluster = Cluster::of_three().await;
         cluster.write(extent(4), 9).await.unwrap();

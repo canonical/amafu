@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -390,10 +390,13 @@ impl DiskService {
         placement: &StoragePlacementSpecification,
         caught_up: &[Promotion],
     ) -> Answer<()> {
+        let groups: BTreeSet<u32> = caught_up.iter().map(|promotion| promotion.group).collect();
         let mut closed = Vec::new();
+        for group in &groups {
+            closed.push(self.gates.close(group).await);
+        }
         let mut ready = Vec::new();
         for promotion in caught_up {
-            closed.push(self.gates.close(&promotion.group).await);
             if self.is_caught_up(placement, *promotion).await? {
                 ready.push(*promotion);
             }
