@@ -158,11 +158,17 @@ pub fn serve_volume_device(device: &VolumeDevice) -> Result<(), String> {
             .build()
             .map_err(|error| error.to_string())?,
     );
-    let stopper = Arc::clone(&control);
+    let device_id = i32::try_from(control.dev_info().dev_id).map_err(|error| error.to_string())?;
     runtime.spawn(async move {
         if let Ok(mut terminate) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
             terminate.recv().await;
-            let _ = stopper.kill_dev();
+            let stopped = tokio::task::spawn_blocking(move || {
+                UblkCtrl::new_simple(device_id).and_then(|control| control.kill_dev())
+            })
+            .await;
+            if !matches!(stopped, Ok(Ok(_))) {
+                tracing::error!(device_id, "the volume device could not be stopped");
+            }
         }
     });
     let backing = Backing { client, runtime: runtime.handle().clone(), volume: device.volume };
