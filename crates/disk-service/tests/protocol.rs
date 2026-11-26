@@ -9,7 +9,7 @@ mod protocol {
     use amafu_blockstore::membership::{self, GroupView};
     use amafu_blockstore::protocol::{
         Adopt, ClientRead, ClientWrite, DeleteExtents, FetchExtent, GroupInventory, InventoryEntry, Outcome,
-        ReplicatedWrite, WholeExtent,
+        Ping, ReplicatedWrite, WholeExtent,
     };
     use amafu_blockstore::rules::{Refusal, Stamp};
     use amafu_blockstore::{BLOCK_BYTES, ExtentAddress};
@@ -142,6 +142,10 @@ mod protocol {
 
         async fn adopt(&self, on: DiskId, request: &Adopt) -> Result<Outcome, PeerError> {
             Ok(outcome(self.service(on)?.adopt(request.clone()).await))
+        }
+
+        async fn ping(&self, on: DiskId, _request: &Ping) -> Result<Outcome, PeerError> {
+            self.service(on).map(|_| Outcome::Done)
         }
     }
 
@@ -403,6 +407,17 @@ mod protocol {
             cluster.write(extent(3), round).await.unwrap();
         }
         assert_eq!(cluster.peers.calls_to_down_disks.load(Ordering::SeqCst), before);
+    }
+
+    #[tokio::test]
+    async fn a_disk_reports_the_peers_it_cannot_reach() {
+        let cluster = Cluster::of_three().await;
+        cluster.take_down(disk(3));
+        cluster.service(disk(1)).probe_peers().await;
+        assert_eq!(cluster.service(disk(1)).unreachable_peers(), BTreeSet::from([disk(3)]));
+        cluster.bring_back(disk(3));
+        cluster.service(disk(1)).probe_peers().await;
+        assert!(cluster.service(disk(1)).unreachable_peers().is_empty());
     }
 
     #[tokio::test]

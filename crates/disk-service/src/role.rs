@@ -21,6 +21,7 @@ const DISCOVERY_INTERVAL: Duration = Duration::from_secs(5);
 const PLACEMENT_REFRESH: Duration = Duration::from_secs(1);
 const DUTIES_INTERVAL: Duration = Duration::from_secs(2);
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(3);
+const PROBE_INTERVAL: Duration = Duration::from_secs(3);
 const SCRUB_PAUSE: Duration = Duration::from_millis(200);
 
 struct ClaimedDisk {
@@ -139,13 +140,26 @@ async fn heartbeat(service: &DiskService, store: &dyn Store, device: &ObjectName
     status.last_heartbeat = Some(time::OffsetDateTime::now_utc());
     status.extent_slots = slots;
     status.used_extent_slots = used;
+    status.unreachable_peers = service.unreachable_peers();
     let change = Change::UpdateStatus { observed_generation: object.metadata.generation, status };
     apply::<BlockDevice>(store, &reference, change).await?;
     Ok(())
 }
 
 async fn perform_duties(service: Arc<DiskService>, store: Arc<dyn Store>, device: ObjectName) {
-    tokio::join!(keep_beating(&service, store.as_ref(), &device), look_after(&service));
+    tokio::join!(
+        keep_beating(&service, store.as_ref(), &device),
+        keep_probing(&service),
+        look_after(&service)
+    );
+}
+
+async fn keep_probing(service: &DiskService) {
+    let mut probes = tokio::time::interval(PROBE_INTERVAL);
+    loop {
+        probes.tick().await;
+        service.probe_peers().await;
+    }
 }
 
 async fn keep_beating(service: &DiskService, store: &dyn Store, device: &ObjectName) {

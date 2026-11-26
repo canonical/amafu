@@ -2,7 +2,7 @@ use std::net::SocketAddrV4;
 use std::sync::Arc;
 
 use amafu_blockstore::protocol::{
-    Adopt, DeleteExtents, FetchExtent, GroupInventory, InventoryEntry, Outcome, ReplicatedWrite,
+    Adopt, DeleteExtents, FetchExtent, GroupInventory, InventoryEntry, Outcome, Ping, ReplicatedWrite,
     VERSION_HEADER, WholeExtent, paths,
 };
 use amafu_domain::NodeName;
@@ -120,5 +120,9 @@ impl Peers for HttpPeers {
 
     async fn adopt(&self, on: DiskId, request: &Adopt) -> Result<Outcome, PeerError> {
         self.outcome(on, paths::ADOPT, request, Bytes::new()).await
+    }
+
+    async fn ping(&self, on: DiskId, request: &Ping) -> Result<Outcome, PeerError> {
+        self.outcome(on, paths::PING, request, Bytes::new()).await
     }
 }

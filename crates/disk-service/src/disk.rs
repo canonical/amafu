@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use amafu_blockstore::ExtentAddress;
 use amafu_blockstore::protocol::{
     Adopt, ClientRead, ClientWrite, DeleteExtents, FetchExtent, GroupInventory, InventoryEntry, Outcome,
-    ReplicatedWrite, WholeExtent,
+    Ping, ReplicatedWrite, WholeExtent,
 };
 use amafu_blockstore::recovery::{ExtentVersions, differences};
 use amafu_blockstore::rules::{
@@ -56,6 +56,7 @@ pub struct DiskService {
     extent_locks: KeyedLocks<ExtentAddress>,
     gates: Gates<u32>,
     last_recovery_warning: Mutex<Option<Instant>>,
+    unreachable_peers: Mutex<BTreeSet<DiskId>>,
 }
 
 impl DiskService {
@@ -77,6 +78,7 @@ impl DiskService {
             extent_locks: KeyedLocks::default(),
             gates: Gates::default(),
             last_recovery_warning: Mutex::default(),
+            unreachable_peers: Mutex::default(),
         }
     }
 
@@ -318,6 +320,29 @@ impl DiskService {
             self.on_disk(move |extents| extents.delete(extent)).await?;
         }
         Ok(())
+    }
+
+    pub async fn probe_peers(&self) {
+        let Some((placement, _)) = self.placement.current() else {
+            return;
+        };
+        let peers = placement.disks.keys().copied().filter(|disk| *disk != self.me);
+        let probes = peers.map(|peer| async move {
+            let answered = self.peers.ping(peer, &Ping { sender: self.me }).await;
+            (peer, matches!(answered, Ok(Outcome::Done)))
+        });
+        let unreachable = join_all(probes)
+            .await
+            .into_iter()
+            .filter(|(_, answered)| !answered)
+            .map(|(peer, _)| peer)
+            .collect();
+        *self.unreachable_peers.lock().unwrap_or_else(PoisonError::into_inner) = unreachable;
+    }
+
+    #[must_use]
+    pub fn unreachable_peers(&self) -> BTreeSet<DiskId> {
+        self.unreachable_peers.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
     pub async fn look_after_groups(&self) {

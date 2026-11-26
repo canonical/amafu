@@ -62,6 +62,11 @@ pub struct DeleteExtents {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Ping {
+    pub sender: DiskId,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Adopt {
     pub group: u32,
     pub epoch: u64,
@@ -96,4 +101,5 @@ pub mod paths {
     pub const FORGET_VOLUME: &str = "/v1/volumes/forget";
     pub const FETCH: &str = "/v1/extents/fetch";
     pub const PLACEMENT: &str = "/v1/placement";
+    pub const PING: &str = "/v1/disks/ping";
 }

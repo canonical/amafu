@@ -3,7 +3,7 @@ use std::sync::{Arc, PoisonError, RwLock};
 
 use amafu_api::node_identity::PeerCertificate;
 use amafu_blockstore::protocol::{
-    Adopt, ClientRead, ClientWrite, DeleteExtents, FetchExtent, ForgetVolume, GroupInventory, Outcome,
+    Adopt, ClientRead, ClientWrite, DeleteExtents, FetchExtent, ForgetVolume, GroupInventory, Outcome, Ping,
     REQUEST_HEADER, ReplicatedWrite, VERSION_HEADER, WholeExtent, paths,
 };
 use amafu_blockstore::rules::Refusal;
@@ -87,6 +87,7 @@ pub fn disk_service_router(registry: Arc<DiskRegistry>, authenticator: Arc<dyn P
         .route(paths::ADOPT, post(adopt))
         .route(paths::FORGET_VOLUME, post(forget_volume))
         .route(paths::PLACEMENT, post(placement))
+        .route(paths::PING, post(ping))
         .layer(DefaultBodyLimit::max(LARGEST_BODY_BYTES))
         .with_state(ServerState { registry, authenticator })
 }
@@ -275,6 +276,17 @@ async fn delete(
         return rejected.into_response();
     }
     outcome(call.disk.delete(call.request).await)
+}
+
+async fn ping(
+    State(state): State<ServerState>,
+    Extension(peer): Extension<PeerCertificate>,
+    headers: HeaderMap,
+) -> Response {
+    match call::<Ping>(&state, &peer, &headers).await {
+        Ok(_) => outcome(Ok(())),
+        Err(rejected) => rejected.into_response(),
+    }
 }
 
 async fn adopt(

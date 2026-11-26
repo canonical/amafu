@@ -3,7 +3,8 @@ use std::time::{Duration, Instant};
 
 use amafu_blockstore::membership;
 use amafu_blockstore::protocol::{
-    Adopt, DeleteExtents, FetchExtent, GroupInventory, InventoryEntry, Outcome, ReplicatedWrite, WholeExtent,
+    Adopt, DeleteExtents, FetchExtent, GroupInventory, InventoryEntry, Outcome, Ping, ReplicatedWrite,
+    WholeExtent,
 };
 use amafu_domain::kinds::block_device::DiskId;
 use amafu_domain::kinds::storage_placement::StoragePlacementSpecification;
@@ -78,6 +79,8 @@ pub trait Peers: Send + Sync {
     async fn delete(&self, on: DiskId, request: &DeleteExtents) -> Result<Outcome, PeerError>;
 
     async fn adopt(&self, on: DiskId, request: &Adopt) -> Result<Outcome, PeerError>;
+
+    async fn ping(&self, on: DiskId, request: &Ping) -> Result<Outcome, PeerError>;
 }
 
 struct Snapshot {

@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::fmt::Write;
 
 use serde::{Deserialize, Serialize};
@@ -89,6 +90,8 @@ pub struct BlockDeviceStatus {
     pub extent_slots: u64,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub used_extent_slots: u64,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub unreachable_peers: BTreeSet<DiskId>,
 }
 
 #[allow(clippy::trivially_copy_pass_by_ref)]
