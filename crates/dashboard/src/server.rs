@@ -26,6 +26,7 @@ const INDEX: &str = include_str!("../assets/index.html");
 const SCRIPT: &str = include_str!("../assets/app.js");
 const STYLE: &str = include_str!("../assets/app.css");
 const LOGO: &str = include_str!("../assets/logo.svg");
+const ICON: &str = include_str!("../assets/icon.svg");
 const FONTS: [(&str, &[u8]); 3] = [
     ("ubuntu.woff2", include_bytes!("../assets/fonts/ubuntu.woff2")),
     ("ubuntu-italic.woff2", include_bytes!("../assets/fonts/ubuntu-italic.woff2")),
@@ -252,6 +253,7 @@ pub fn dashboard_router(state: DashboardState) -> axum::Router {
         .route("/app.js", get(|| async { asset("text/javascript; charset=utf-8", SCRIPT) }))
         .route("/app.css", get(|| async { asset("text/css; charset=utf-8", STYLE) }))
         .route("/logo.svg", get(|| async { asset("image/svg+xml", LOGO) }))
+        .route("/icon.svg", get(|| async { asset("image/svg+xml", ICON) }))
         .route("/fonts/{name}", get(font))
         .route("/session", post(sign_in).delete(sign_out).get(who_am_i))
         .route("/api/{*path}", any(proxy))
