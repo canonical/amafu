@@ -52,7 +52,7 @@ struct DiskState {
 }
 
 fn age(now: OffsetDateTime, then: Option<OffsetDateTime>) -> Duration {
-    then.and_then(|then| Duration::try_from(now - then).ok()).unwrap_or(Duration::MAX)
+    then.map_or(Duration::MAX, |then| Duration::try_from(now - then).unwrap_or(Duration::ZERO))
 }
 
 fn distributed_settings(backend: &Object<StorageBackend>) -> Option<(&[ObjectName], Durability)> {
@@ -444,6 +444,18 @@ mod tests {
 
     fn fresh() -> Duration {
         Duration::from_secs(1)
+    }
+
+    #[test]
+    fn a_heartbeat_from_a_node_whose_clock_runs_ahead_counts_as_fresh() {
+        let placement =
+            created(&observation(vec![device(1, fresh()), device(2, fresh()), device(3, fresh())], None));
+        let mut ahead = device(3, fresh());
+        ahead.status.last_heartbeat = Some(now() + Duration::from_millis(40));
+        let observed = observation(vec![device(1, fresh()), device(2, fresh()), ahead], Some(placement));
+        assert!(
+            !plan_placement(&observed).iter().any(|action| matches!(action, PlacementAction::Update { .. }))
+        );
     }
 
     #[test]
