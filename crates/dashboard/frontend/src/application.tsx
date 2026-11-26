@@ -76,7 +76,7 @@ export default function Application() {
       dark
       logo={
         <NavLink className="p-panel__logo" to="/">
-          <img className="p-panel__logo-icon" src="/logo.svg" alt="" width={24} height={36} />
+          <img className="p-panel__logo-icon" src="/logo.svg" alt="" width={36} height={54} />
           <span className="p-panel__logo-name is-fading-when-collapsed">Amafu</span>
         </NavLink>
       }
