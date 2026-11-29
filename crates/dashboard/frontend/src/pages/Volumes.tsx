@@ -13,6 +13,7 @@ import PageHeader from "../components/PageHeader";
 import Panel, { SubmitFooter } from "../components/Panel";
 import SearchHeader, { matches } from "../components/SearchHeader";
 import Status from "../components/Status";
+import { canCopyImages } from "./attachments";
 import { usePanel } from "../components/panels";
 import { useSubmission } from "../components/submission";
 import { gibibytes } from "../format";
@@ -29,10 +30,13 @@ function CreateVolumePanel({ onClose }: { onClose: () => void }) {
   const [sourceImage, setSourceImage] = useState("");
   const { isBusy, problem, submit } = useSubmission();
   const chosenBackend = backend || backends.items[0]?.metadata.name || "";
+  const backendObject = backends.items.find((candidate) => candidate.metadata.name === chosenBackend);
+  const takesImages = !backendObject || canCopyImages(backendObject);
+  const imageToCopy = takesImages ? sourceImage : "";
   const specification = {
     size_gibibytes: size,
     backend: chosenBackend,
-    ...(sourceImage ? { source_image: sourceImage } : {}),
+    ...(imageToCopy ? { source_image: imageToCopy } : {}),
   };
 
   return (
@@ -55,8 +59,10 @@ function CreateVolumePanel({ onClose }: { onClose: () => void }) {
       <Select
         id="volume-image"
         label="Clone from image"
-        value={sourceImage}
+        value={imageToCopy}
         onChange={(event) => setSourceImage(event.target.value)}
+        disabled={!takesImages}
+        help={takesImages ? undefined : "Volumes on a distributed backend start empty."}
         options={[{ value: "", label: "Empty" }, ...diskImages.map((image) => ({ value: image.metadata.name, label: image.metadata.name }))]}
       />
       <Command
@@ -69,8 +75,8 @@ function CreateVolumePanel({ onClose }: { onClose: () => void }) {
           String(size),
           "--backend",
           chosenBackend || "BACKEND",
-          sourceImage && "--from-image",
-          sourceImage,
+          imageToCopy && "--from-image",
+          imageToCopy,
         ]}
       />
     </Panel>

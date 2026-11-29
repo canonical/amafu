@@ -34,9 +34,13 @@ export function useFreeVolumeChoices(): Choice[] {
     }));
 }
 
-export function useBackendChoices(): Choice[] {
+export function canCopyImages(backend: StorageBackend): boolean {
+  return backend.specification.provider.type !== "distributed";
+}
+
+export function useBackendChoices({ forImageCopies = false }: { forImageCopies?: boolean } = {}): Choice[] {
   const backends = useCollection<StorageBackend>({ plural: "storage-backends" });
-  return backends.items.map((backend) => ({
+  return backends.items.filter((backend) => !forImageCopies || canCopyImages(backend)).map((backend) => ({
     value: backend.metadata.name,
     label: backend.metadata.name,
     detail: backend.specification.provider.type === "local-disk" ? "local disk, cannot move" : backend.specification.provider.type,
