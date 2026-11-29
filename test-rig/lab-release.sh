@@ -42,6 +42,8 @@ Options:
   --finalize         finalize the upgrade once every node runs it; the cluster can no longer go back
   --skip-build       reuse the artifacts already built for this revision
   --dry-run          check the lab and print the plan, change nothing
+  --allow-running OPERATION
+                     let this running operation through the preflight check; repeat for several
   -h, --help         show this help
 
 Environment overrides: every LAB_* variable at the top of this script.
@@ -53,6 +55,7 @@ VERSION=""
 FINALIZE=0
 SKIP_BUILD=0
 DRY_RUN=0
+ALLOWED_RUNNING=()
 
 while (($# > 0)); do
   case "$1" in
@@ -62,6 +65,7 @@ while (($# > 0)); do
     --finalize) FINALIZE=1; shift ;;
     --skip-build) SKIP_BUILD=1; shift ;;
     --dry-run) DRY_RUN=1; shift ;;
+    --allow-running) ALLOWED_RUNNING+=("$2"); shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) echo "Unknown argument: $1" >&2; usage >&2; exit 1 ;;
   esac
@@ -129,7 +133,10 @@ preflight() {
   say "checking the lab on $LAB_HOST"
   local problems=()
   local running
-  running="$(amafu_on_lab "--output json operation list" | jq -r '[.[] | select(.status.outcome == null) | .metadata.name] | join(", ")')"
+  local allowed
+  allowed="$(printf '%s\n' "${ALLOWED_RUNNING[@]}" | jq -R . | jq -s .)"
+  running="$(amafu_on_lab "--output json operation list" \
+    | jq -r --argjson allowed "$allowed" '[.[] | select(.status.outcome == null) | .metadata.name | select(. as $name | $allowed | index($name) | not)] | join(", ")')"
   [[ -z "$running" ]] || problems+=("operations still running: $running")
   local unready
   unready="$(amafu_on_lab "--output json node list" | jq -r '[.[] | select(.status.phase != "ready") | .metadata.name] | join(", ")')"
