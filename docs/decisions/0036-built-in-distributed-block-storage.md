@@ -280,7 +280,7 @@ every block against the writes the guest was told succeeded.
 | Silent corruption of 40 MiB on one disk | nothing; scrubbing repaired all 10 damaged extents | immediately | none |
 | The VM's own node dies | VM fenced and restarted on another node within about 2 min | under 1 min after the node returns | none |
 | One node's storage traffic is cut, its heartbeats still flow | one pause of about 20 s, no I/O errors | about 1 min after the network heals | none |
-| A rolling upgrade of every node | nothing; the VM was stopped (see below) | during the rollout | none |
+| A rolling upgrade of every node | nothing; the VM was stopped beforehand | during the rollout | none |
 
 The pause is the time it takes to declare a copy unreachable (15 s without a heartbeat, or a majority of peers that
 cannot reach it), plus one controller pass.
@@ -291,8 +291,9 @@ Known limits:
   controller.
 - **Partitions between two disks:** with two disks, or a link broken in one direction only, no majority can decide
   which disk is cut off, so writes to the affected groups wait until the link heals.
-- **Rolling upgrades with VMs running:** a VM with a network interface cannot be live-migrated on Cloud Hypervisor
-  v54, so a rolling upgrade still needs such VMs stopped first.
+- **Rolling upgrades with VMs running are untested.** VMs with network interfaces live-migrate since Cloud
+  Hypervisor v55 (0029), but these tests stopped the VM before each rollout. Live migration of a VM with a
+  distributed volume is part of 0037.
 
 ## Consequences
 
