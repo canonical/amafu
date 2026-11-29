@@ -85,7 +85,9 @@ impl StoreAdmission<'_> {
     async fn admit_storage(&self, reference: &ObjectReference, specification: &Value) -> Result<(), Refusal> {
         storage_admission::refuse_cluster_managed(reference)?;
         let is_enabled = self.is_enabled(Feature::DistributedStorage).await?;
-        storage_admission::check_distributed_backend(self.store, reference, specification, is_enabled).await
+        storage_admission::check_distributed_backend(self.store, reference, specification, is_enabled)
+            .await?;
+        storage_admission::check_volume_source(self.store, reference, specification).await
     }
 
     async fn refuse_before_its_feature(

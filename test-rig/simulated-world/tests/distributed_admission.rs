@@ -18,6 +18,7 @@ mod distributed_admission {
         StorageBackend, StorageBackendSpecification, StorageProviderSpecification,
     };
     use amafu_domain::kinds::storage_placement::{StoragePlacement, StoragePlacementSpecification};
+    use amafu_domain::kinds::volume::{Volume, VolumeSpecification};
     use amafu_domain::node_image::NodeImage;
     use amafu_domain::{Change, NodeName, ObjectId, ObjectName, ObjectReference, ProjectName, Resource};
     use amafu_interfaces::objects::apply;
@@ -151,6 +152,29 @@ mod distributed_admission {
             .await
             .unwrap_err();
         assert!(refused.to_string().contains("erasure coding"), "{refused}");
+    }
+
+    #[tokio::test]
+    async fn a_volume_on_a_distributed_backend_cannot_be_copied_from_an_image_yet() {
+        let (client, store) = api();
+        run_feature_level(&store, Feature::DistributedStorage.introduced_in()).await;
+        let disks = vec![
+            add_disk(&store, "node-1").await,
+            add_disk(&store, "node-2").await,
+            add_disk(&store, "node-3").await,
+        ];
+        let pool = ObjectName::new("pool").unwrap();
+        client.create::<StorageBackend>(&pool, &distributed(disks, Durability::default())).await.unwrap();
+        let from_image = VolumeSpecification {
+            size_gibibytes: 20,
+            backend: pool.clone(),
+            source_image: Some(ObjectName::new("noble").unwrap()),
+        };
+        let refused =
+            client.create::<Volume>(&ObjectName::new("root").unwrap(), &from_image).await.unwrap_err();
+        assert!(refused.to_string().contains("cannot be copied into them yet"), "{refused}");
+        let empty = VolumeSpecification { source_image: None, ..from_image };
+        client.create::<Volume>(&ObjectName::new("data").unwrap(), &empty).await.unwrap();
     }
 
     #[tokio::test]
