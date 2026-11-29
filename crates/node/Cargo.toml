@@ -31,6 +31,7 @@ amafu-kubernetes-client.workspace = true
 amafu-lxd-client.workspace = true
 amafu-network.workspace = true
 amafu-node-configuration.workspace = true
+amafu-node-inspection.workspace = true
 amafu-reconciler.workspace = true
 amafu-state.workspace = true
 amafu-storage.workspace = true

@@ -85,6 +85,7 @@ pub async fn run(configuration_path: &Path) -> anyhow::Result<()> {
     tracing::info!("the control process runs without the capabilities it does not need");
     crate::reap_orphans_forever();
     let configuration = NodeConfiguration::load(configuration_path)?;
+    crate::inspection::open_journal(&configuration, "control");
     let init = Arc::new(InitConnection::new(PathBuf::from(INIT_SOCKET)));
     let boot_slots = EspBootSlots::open(
         EspLayout::new(ESP_MOUNT),

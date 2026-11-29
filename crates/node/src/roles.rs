@@ -248,6 +248,7 @@ fn start_api(
         issuers: Arc::new(amafu_api::service_accounts::HttpIssuerDirectory::default()),
         key_directory: Arc::new(amafu_api::key_directory::HttpKeyDirectory::default()),
         catalog: catalog_for_node(),
+        inspector: crate::inspection::inspector_for(configuration),
     };
     let identities = Arc::new(CertificateByLocalAddress::new(tls_configuration(
         configuration.api.certificate.as_bytes(),
@@ -984,6 +985,7 @@ pub async fn run(configuration: NodeConfiguration, boot: Option<BootServices>) -
     } else {
         String::new()
     };
+    crate::inspection::serve_inspection(&mut roles, &configuration, &services)?;
     let distributed = distributed_storage(&configuration, &services.store)?;
     let adapters = compute_adapters(&configuration, &hypervisor, &underlay, distributed.as_ref())?;
     let spread = configuration.node.name.spread();

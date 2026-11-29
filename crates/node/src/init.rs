@@ -108,6 +108,7 @@ async fn supervise_control(
 
 pub async fn run_as_process_one() -> anyhow::Result<()> {
     let (configuration, modules) = boot::early_boot().await?;
+    crate::inspection::open_journal(&configuration, "init");
     let watchdog = Arc::new(RestartGuard::new(KernelWatchdog::new(
         boot::boot_modules_directory(),
         configuration.fencing.terms().watchdog_interval(),

@@ -6,6 +6,7 @@ mod dashboard;
 mod diagnostics;
 mod distributed_storage;
 mod init;
+mod inspection;
 mod restart_guard;
 mod roles;
 mod watchdog;
@@ -48,6 +49,7 @@ enum Command {
 fn initialize_logging() {
     tracing_subscriber::fmt()
         .json()
+        .with_writer(amafu_node_inspection::JournalWriter::default)
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
                 .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
