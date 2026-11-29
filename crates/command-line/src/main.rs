@@ -9,6 +9,7 @@ mod environment_settings;
 mod floating_ip;
 mod guests;
 mod image;
+mod inspection;
 mod install;
 mod juju;
 mod kubernetes;

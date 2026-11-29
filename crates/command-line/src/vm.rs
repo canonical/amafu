@@ -144,6 +144,14 @@ pub enum VmCommand {
     Show { name: String },
     #[command(about = "List the LXD containers and VMs a virtual machine hosts")]
     Guests { name: String },
+    #[command(about = "Show the end of a virtual machine's serial console")]
+    Console {
+        name: String,
+        #[arg(long, default_value = "65536", help = "How many of the newest bytes to show")]
+        bytes: u64,
+        #[arg(long, help = "Keep showing new output as it is written")]
+        follow: bool,
+    },
     #[command(about = "Start a stopped virtual machine")]
     Start { name: String },
     #[command(about = "Stop a running virtual machine")]
@@ -326,6 +334,9 @@ pub async fn run(client: &ApiClient, command: VmCommand, format: OutputFormat) -
         VmCommand::List => print_vms(&client.list::<Vm>().await?, format),
         VmCommand::Show { name } => print_structured(&client.get::<Vm>(&name).await?, format),
         VmCommand::Guests { name } => crate::guests::print_guests(client, &name, format).await,
+        VmCommand::Console { name, bytes, follow } => {
+            crate::inspection::vm_console(client, &name, bytes, follow).await
+        }
         VmCommand::Start { name } => {
             print_vms(&[set_power_state(client, &name, PowerState::Running).await?], format)
         }

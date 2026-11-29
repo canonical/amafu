@@ -23,6 +23,16 @@ pub enum NodeCommand {
         #[arg(long = "remove-role", value_parser = parse_role, value_name = "ROLE")]
         removed: Vec<NodeRole>,
     },
+    #[command(about = "Show a node's log, newest last")]
+    Logs {
+        name: String,
+        #[arg(long, default_value = "200", help = "How many of the newest lines to show")]
+        lines: u32,
+        #[arg(long, value_parser = parse_time, value_name = "TIME", help = "Only lines from this RFC 3339 time on")]
+        since: Option<time::OffsetDateTime>,
+        #[arg(long, help = "Keep showing new lines as they are written")]
+        follow: bool,
+    },
     #[command(about = "Cordon a node and move every VM off it")]
     Evacuate {
         name: NodeName,
@@ -31,6 +41,11 @@ pub enum NodeCommand {
         #[arg(long, value_name = "SECONDS", default_value = "1800")]
         timeout: u64,
     },
+}
+
+fn parse_time(text: &str) -> Result<time::OffsetDateTime, String> {
+    time::OffsetDateTime::parse(text, &time::format_description::well_known::Rfc3339)
+        .map_err(|error| format!("{text} is not an RFC 3339 time, like 2026-11-29T16:00:00Z: {error}"))
 }
 
 fn parse_role(text: &str) -> Result<NodeRole, String> {
@@ -121,6 +136,9 @@ pub async fn run(client: &ApiClient, command: NodeCommand, format: OutputFormat)
         NodeCommand::Uncordon { name } => print_nodes(&[set_cordoned(client, &name, false).await?], format),
         NodeCommand::Update { name, added, removed } => {
             print_nodes(&[change_roles(client, &name, &added, &removed).await?], format)
+        }
+        NodeCommand::Logs { name, lines, since, follow } => {
+            crate::inspection::node_log(client, &name, lines, since, follow, format).await
         }
         NodeCommand::Evacuate { name, wait, timeout } => {
             let wait = wait.then(|| std::time::Duration::from_secs(timeout));
