@@ -142,16 +142,47 @@ fn install_bundle(
     let files = extract(bundle, &incoming).map_err(|error| BootSlotError::Mismatch(error.to_string()))?;
     std::fs::rename(&incoming, &directory).map_err(write_failure)?;
     let manifest = serde_json::to_vec_pretty(image).map_err(write_failure)?;
-    std::fs::write(layout.manifest(slot), manifest).map_err(write_failure)?;
-    synchronize_file_systems();
+    write_durably(&layout.manifest(slot), &manifest).map_err(write_failure)?;
+    make_durable(layout).map_err(write_failure)?;
     tracing::info!(slot = slot.letter(), files, image = %image.identity(), "the inactive boot slot holds the image");
     Ok(())
 }
 
-fn synchronize_file_systems() {
-    if let Ok(directory) = std::fs::File::open("/") {
-        let _ = directory.sync_all();
+fn write_durably(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut file = std::fs::File::create(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()
+}
+
+pub fn refresh_boot_loader_configuration(layout: &EspLayout, booted: BootSlot) -> io::Result<bool> {
+    let Ok(shipped) = std::fs::read(layout.shipped_boot_loader_configuration(booted)) else {
+        return Ok(false);
+    };
+    let installed = layout.boot_loader_configuration();
+    if std::fs::read(&installed).ok().as_deref() == Some(shipped.as_slice()) {
+        return Ok(false);
     }
+    let replacement = installed.with_extension("cfg.new");
+    write_durably(&replacement, &shipped)?;
+    std::fs::rename(&replacement, &installed)?;
+    if let Some(directory) = installed.parent() {
+        std::fs::File::open(directory)?.sync_all()?;
+    }
+    rustix::fs::syncfs(&std::fs::File::open(layout.root())?)?;
+    Ok(true)
+}
+
+fn make_durable(layout: &EspLayout) -> io::Result<()> {
+    for slot in [BootSlot::First, BootSlot::Second] {
+        let directory = layout.slot_directory(slot);
+        if directory.exists() {
+            std::fs::File::open(directory)?.sync_all()?;
+        }
+    }
+    let root = std::fs::File::open(layout.root())?;
+    root.sync_all()?;
+    rustix::fs::syncfs(&root)?;
+    Ok(())
 }
 
 #[async_trait::async_trait]
@@ -211,7 +242,14 @@ impl BootSlots for EspBootSlots {
             environment.default_slot = booted;
             environment.next_slot = None;
         })?;
-        self.change_history(BootHistory::confirm_trial)
+        self.change_history(BootHistory::confirm_trial)?;
+        if refresh_boot_loader_configuration(&self.layout, booted).map_err(write_failure)? {
+            tracing::info!(
+                slot = booted.letter(),
+                "the boot loader now uses the configuration of the confirmed image"
+            );
+        }
+        Ok(())
     }
 
     async fn abandon_trial(&self) -> Result<(), BootSlotError> {
@@ -220,5 +258,24 @@ impl BootSlots for EspBootSlots {
 
     async fn reboot(&self) -> Result<(), BootSlotError> {
         self.restart.restart().map_err(|error| BootSlotError::Reboot(error.to_string()))
+    }
+}
+
+#[cfg(test)]
+mod boot_loader_tests {
+    use super::*;
+
+    #[test]
+    fn the_confirmed_image_brings_its_boot_loader_configuration() {
+        let esp = tempfile::tempdir().unwrap();
+        let layout = EspLayout::new(esp.path());
+        std::fs::create_dir_all(layout.boot_loader_configuration().parent().unwrap()).unwrap();
+        std::fs::create_dir_all(layout.slot_directory(BootSlot::Second)).unwrap();
+        std::fs::write(layout.boot_loader_configuration(), "old").unwrap();
+        assert!(!refresh_boot_loader_configuration(&layout, BootSlot::Second).unwrap());
+        std::fs::write(layout.shipped_boot_loader_configuration(BootSlot::Second), "new").unwrap();
+        assert!(refresh_boot_loader_configuration(&layout, BootSlot::Second).unwrap());
+        assert_eq!(std::fs::read_to_string(layout.boot_loader_configuration()).unwrap(), "new");
+        assert!(!refresh_boot_loader_configuration(&layout, BootSlot::Second).unwrap());
     }
 }

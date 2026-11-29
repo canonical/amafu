@@ -72,14 +72,17 @@ pub fn extract(bundle: &Path, destination: &Path) -> io::Result<u64> {
                 entry.path()?.display()
             )));
         }
+        let written = destination.join(entry.path()?);
         if !entry.unpack_in(destination)? {
             return Err(io::Error::other(format!(
                 "the bundle reaches outside its slot with {}",
                 entry.path()?.display()
             )));
         }
+        std::fs::File::open(&written)?.sync_all()?;
         files += u64::from(kind.is_file());
     }
+    std::fs::File::open(destination)?.sync_all()?;
     Ok(files)
 }
 

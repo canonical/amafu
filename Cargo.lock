@@ -136,6 +136,7 @@ dependencies = [
  "futures",
  "hex",
  "reqwest",
+ "rustix 1.1.6",
  "rustls",
  "serde",
  "serde_json",

@@ -8,6 +8,8 @@ const ENVIRONMENT_FILE: &str = "grubenv";
 const MANIFEST_FILE: &str = "node-image.json";
 const INCOMING_SUFFIX: &str = ".incoming";
 const SLOT_ARGUMENT: &str = "amafu.slot=";
+const BOOT_LOADER_CONFIGURATION: &str = "grub.cfg";
+const BOOT_LOADER_DIRECTORY: &str = "EFI/ubuntu";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EspLayout {
@@ -43,6 +45,16 @@ impl EspLayout {
     #[must_use]
     pub fn environment(&self) -> PathBuf {
         self.root.join(SHARED_DIRECTORY).join(ENVIRONMENT_FILE)
+    }
+
+    #[must_use]
+    pub fn boot_loader_configuration(&self) -> PathBuf {
+        self.root.join(BOOT_LOADER_DIRECTORY).join(BOOT_LOADER_CONFIGURATION)
+    }
+
+    #[must_use]
+    pub fn shipped_boot_loader_configuration(&self, slot: BootSlot) -> PathBuf {
+        self.slot_directory(slot).join(BOOT_LOADER_CONFIGURATION)
     }
 
     #[must_use]
