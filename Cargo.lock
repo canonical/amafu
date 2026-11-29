@@ -547,6 +547,7 @@ dependencies = [
  "amafu-lxd-client",
  "amafu-network",
  "amafu-node-configuration",
+ "amafu-node-inspection",
  "amafu-reconciler",
  "amafu-state",
  "amafu-storage",
@@ -583,6 +584,26 @@ dependencies = [
  "serde",
  "serde_yaml_ng",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "amafu-node-inspection"
+version = "0.1.0"
+dependencies = [
+ "amafu-api",
+ "amafu-domain",
+ "amafu-interfaces",
+ "async-trait",
+ "axum",
+ "reqwest",
+ "rustls",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "time",
+ "tokio",
+ "tower",
+ "tracing",
 ]
 
 [[package]]

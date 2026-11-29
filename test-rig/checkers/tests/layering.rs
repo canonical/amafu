@@ -35,6 +35,7 @@ const ALLOWED: &[(&str, &[&str])] = &[
     ("amafu-cluster-address", &["amafu-domain"]),
     ("amafu-blockstore", &["amafu-domain"]),
     ("amafu-disk-service", &["amafu-api", "amafu-blockstore", "amafu-domain", "amafu-interfaces"]),
+    ("amafu-node-inspection", &["amafu-api", "amafu-domain", "amafu-interfaces"]),
     ("amafu-audit-export", &["amafu-domain", "amafu-interfaces"]),
     ("amafu-dashboard", &["amafu-api", "amafu-domain"]),
     (
@@ -84,6 +85,7 @@ const ALLOWED: &[(&str, &[&str])] = &[
             "amafu-lxd-client",
             "amafu-network",
             "amafu-node-configuration",
+            "amafu-node-inspection",
             "amafu-reconciler",
             "amafu-state",
             "amafu-storage",

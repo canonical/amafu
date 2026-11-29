@@ -35,6 +35,7 @@ amafu-boot-slots = { path = "crates/boot-slots" }
 amafu-cluster-address = { path = "crates/cluster-address" }
 amafu-dashboard = { path = "crates/dashboard" }
 amafu-disk-service = { path = "crates/disk-service" }
+amafu-node-inspection = { path = "crates/node-inspection" }
 amafu-system = { path = "crates/system" }
 amafu-network = { path = "crates/network" }
 amafu-node = { path = "crates/node" }
