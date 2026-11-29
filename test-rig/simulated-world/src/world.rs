@@ -384,6 +384,7 @@ impl SimulatedWorld {
             identifiers: Arc::clone(&identifiers) as Arc<dyn Identifiers>,
             issuers: Arc::new(amafu_api::service_accounts::HttpIssuerDirectory::default()),
             key_directory: Arc::new(amafu_api::key_directory::HttpKeyDirectory::default()),
+            inspector: Arc::new(amafu_interfaces::NoNodeInspector),
             catalog: Arc::new(amafu_interfaces::FixedImageCatalog::default()),
         })
         .merge(node_router(NodeApiState {

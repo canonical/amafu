@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use amafu_domain::platform_access::JWKS_PATH;
 use amafu_domain::registry;
-use amafu_interfaces::{AuditLog, Clock, Identifiers, ImageCatalog, Store};
+use amafu_interfaces::{AuditLog, Clock, Identifiers, ImageCatalog, NodeInspector, Store};
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Extension, Path, State};
 use axum::routing::{get, post};
@@ -27,6 +27,7 @@ pub struct ApiState {
     pub issuers: Arc<dyn IssuerDirectory>,
     pub catalog: Arc<dyn ImageCatalog>,
     pub key_directory: Arc<dyn KeyDirectory>,
+    pub inspector: Arc<dyn NodeInspector>,
 }
 
 type Context = Extension<RequestContext>;
@@ -101,6 +102,28 @@ fn credential_routes(router: Router<ApiState>) -> Router<ApiState> {
     router
         .route("/v1/image-catalog", get(|State(state): State<ApiState>| crate::catalog::image_catalog(state)))
         .route("/v1/lxd-certificate", get(|State(state): State<ApiState>| crate::lxd::certificate(state)))
+        .route(
+            "/v1/nodes/{name}/log",
+            get(
+                |State(state): State<ApiState>,
+                 Extension(context): Context,
+                 target: Uri,
+                 Path(name): Path<String>| {
+                    crate::node_inspection::node_log(state, context, target, name)
+                },
+            ),
+        )
+        .route(
+            "/v1/vms/{name}/console",
+            get(
+                |State(state): State<ApiState>,
+                 Extension(context): Context,
+                 target: Uri,
+                 Path(name): Path<String>| {
+                    crate::node_inspection::vm_console(state, context, target, name)
+                },
+            ),
+        )
         .route(
             "/v1/ssh-key-sources/{source}/{account}",
             get(

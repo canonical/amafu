@@ -11,6 +11,7 @@ pub mod key_directory;
 pub mod lxd;
 pub mod node_client;
 pub mod node_identity;
+mod node_inspection;
 pub mod node_routes;
 pub mod node_wire;
 mod platform_tokens;

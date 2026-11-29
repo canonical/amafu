@@ -183,6 +183,7 @@ mod resuming {
             identifiers: Arc::new(RandomIdentifiers),
             issuers: Arc::new(amafu_api::service_accounts::HttpIssuerDirectory::default()),
             key_directory: Arc::new(amafu_api::key_directory::HttpKeyDirectory::default()),
+            inspector: Arc::new(amafu_interfaces::NoNodeInspector),
             catalog: Arc::new(amafu_interfaces::FixedImageCatalog::default()),
         });
         let maas = Arc::new(FakeMaas {

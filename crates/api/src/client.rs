@@ -378,6 +378,29 @@ impl ApiClient {
         self.call(Method::GET, "/v1/image-catalog", None).await
     }
 
+    pub async fn node_log(
+        &self,
+        node: &str,
+        lines: u32,
+        since: Option<time::OffsetDateTime>,
+    ) -> Result<amafu_interfaces::NodeLog, ClientError> {
+        let mut path = format!("/v1/nodes/{node}/log?lines={lines}");
+        if let Some(since) = since {
+            let since = since
+                .to_offset(time::UtcOffset::UTC)
+                .format(&time::format_description::well_known::Rfc3339)
+                .map_err(|error| ClientError::Decode(error.to_string()))?;
+            path = format!("{path}&since={since}");
+        }
+        self.call(Method::GET, &path, None).await
+    }
+
+    pub async fn vm_console(&self, vm: &str, bytes: u64) -> Result<amafu_interfaces::VmConsole, ClientError> {
+        let path = self.object_path::<amafu_domain::kinds::vm::Vm>(vm, "/console");
+        let separator = if path.contains('?') { '&' } else { '?' };
+        self.call(Method::GET, &format!("{path}{separator}bytes={bytes}"), None).await
+    }
+
     pub async fn lxd_certificate(&self) -> Result<crate::lxd::LxdCertificate, ClientError> {
         self.call(Method::GET, "/v1/lxd-certificate", None).await
     }

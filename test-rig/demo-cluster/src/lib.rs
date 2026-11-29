@@ -66,6 +66,7 @@ impl DemoCluster {
             identifiers: Arc::new(RandomIdentifiers),
             issuers: Arc::new(amafu_api::service_accounts::HttpIssuerDirectory::default()),
             key_directory: Arc::new(amafu_api::key_directory::HttpKeyDirectory::default()),
+            inspector: Arc::new(amafu_interfaces::NoNodeInspector),
             catalog: Arc::new(seed::catalog()),
         });
         let upstream: Arc<dyn Transport> = Arc::new(RouterTransport::new(api));
