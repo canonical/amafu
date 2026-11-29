@@ -69,8 +69,10 @@ impl LeaseKeeper<'_> {
     }
 
     async fn renew_until_refused(&self, epoch: u64) -> NodeLeaseError {
+        let mut wait = self.settings.renewal_interval;
         loop {
-            self.clock.sleep(self.settings.renewal_interval).await;
+            self.clock.sleep(wait).await;
+            wait = self.settings.renewal_interval;
             if self.state.is_surrendered() {
                 return NodeLeaseError::Refused(amafu_domain::kinds::node_lease::LeaseRefusal::Lost);
             }
@@ -82,7 +84,10 @@ impl LeaseKeeper<'_> {
                     .state
                     .hold(HeldNodeLease { epoch: grant.epoch, valid_until: self.valid_until(sent_at) }),
                 Err(error) if error.is_refusal() => return error,
-                Err(error) => tracing::warn!(%error, "renewing the node's lease failed; trying again"),
+                Err(error) => {
+                    tracing::warn!(%error, "renewing the node's lease failed; trying again");
+                    wait = self.settings.retry_delay;
+                }
             }
         }
     }
