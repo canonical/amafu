@@ -79,6 +79,8 @@ impl LeaseKeeper<'_> {
             let sent_at = self.clock.now();
             let renewal = self.authority.renew(epoch).await;
             self.warn_if_slow(sent_at);
+            let took = std::time::Duration::try_from(self.clock.now() - sent_at).unwrap_or_default();
+            self.state.record_renewal(took, renewal.is_ok());
             match renewal {
                 Ok(grant) => self
                     .state

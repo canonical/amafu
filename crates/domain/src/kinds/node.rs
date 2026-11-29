@@ -272,6 +272,15 @@ pub struct NodeStatus {
     pub holds_cluster_address: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub storage_address: Option<Ipv4Addr>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lease: Option<LeaseHealth>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct LeaseHealth {
+    pub last_renewal_milliseconds: u64,
+    pub slowest_recent_renewal_milliseconds: u64,
+    pub failed_renewals: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]

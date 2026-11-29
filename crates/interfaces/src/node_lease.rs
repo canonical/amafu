@@ -7,7 +7,7 @@ use amafu_domain::{Change, NodeName, Object, ObjectId, ObjectName, ObjectReferen
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
-use amafu_domain::kinds::node::{Node, NodePhase, NodeStatus};
+use amafu_domain::kinds::node::{LeaseHealth, Node, NodePhase, NodeStatus};
 
 use crate::objects::{ObjectStoreError, update_status_fenced};
 use crate::store::{Consistency, Fence, Store, StoreError};
@@ -188,10 +188,19 @@ pub struct HeldNodeLease {
     pub valid_until: OffsetDateTime,
 }
 
+const RECENT_RENEWALS: usize = 120;
+
+#[derive(Debug, Default)]
+struct Renewals {
+    recent: std::collections::VecDeque<std::time::Duration>,
+    failed: u64,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct NodeLeaseState {
     held: std::sync::Arc<std::sync::Mutex<Option<HeldNodeLease>>>,
     is_surrendered: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    renewals: std::sync::Arc<std::sync::Mutex<Renewals>>,
 }
 
 impl NodeLeaseState {
@@ -234,6 +243,31 @@ impl NodeLeaseState {
         *self.lock()
     }
 
+    pub fn record_renewal(&self, took: std::time::Duration, is_renewed: bool) {
+        let mut renewals = self.renewals.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if renewals.recent.len() == RECENT_RENEWALS {
+            renewals.recent.pop_front();
+        }
+        renewals.recent.push_back(took);
+        renewals.failed += u64::from(!is_renewed);
+    }
+
+    #[must_use]
+    pub fn renewal_health(&self) -> Option<LeaseHealth> {
+        let renewals = self.renewals.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let milliseconds = |took: &std::time::Duration| u64::try_from(took.as_millis()).unwrap_or(u64::MAX);
+        Some(LeaseHealth {
+            last_renewal_milliseconds: milliseconds(renewals.recent.back()?),
+            slowest_recent_renewal_milliseconds: renewals
+                .recent
+                .iter()
+                .map(milliseconds)
+                .max()
+                .unwrap_or_default(),
+            failed_renewals: renewals.failed,
+        })
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, Option<HeldNodeLease>> {
         self.held.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
@@ -253,5 +287,22 @@ mod tests {
         assert_eq!(state.epoch_valid_at(start + time::Duration::seconds(8)), None);
         state.drop_lease();
         assert_eq!(state.epoch_valid_at(start), None);
+    }
+
+    #[test]
+    fn renewals_are_summarised_for_the_node_status() {
+        let state = NodeLeaseState::new();
+        assert_eq!(state.renewal_health(), None);
+        state.record_renewal(std::time::Duration::from_millis(40), true);
+        state.record_renewal(std::time::Duration::from_millis(6000), false);
+        state.record_renewal(std::time::Duration::from_millis(55), true);
+        assert_eq!(
+            state.renewal_health(),
+            Some(LeaseHealth {
+                last_renewal_milliseconds: 55,
+                slowest_recent_renewal_milliseconds: 6000,
+                failed_renewals: 1
+            })
+        );
     }
 }

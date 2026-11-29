@@ -1022,7 +1022,8 @@ pub async fn run(configuration: NodeConfiguration, boot: Option<BootServices>) -
         Arc::clone(&node_services.clock),
     )
     .with_consensus(Arc::clone(&node_services.consensus))
-    .with_cluster_address(Arc::clone(&cluster_address));
+    .with_cluster_address(Arc::clone(&cluster_address))
+    .with_lease(lease.clone());
     if let Some(boot_slots) = boot_slots {
         node = node.with_boot_slots(Arc::clone(&boot_slots));
         let role = BootSlotRole {

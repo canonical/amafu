@@ -7,13 +7,14 @@ use std::net::Ipv4Addr;
 use amafu_domain::features::Feature;
 use amafu_domain::kinds::cluster_version::{ClusterVersion, cluster_version_name};
 use amafu_domain::kinds::node::{
-    BootReport, CpuBaseline, Node, NodeCapacity, NodePhase, NodeRole, NodeSpecification, NodeStatus,
-    StoreHealth,
+    BootReport, CpuBaseline, LeaseHealth, Node, NodeCapacity, NodePhase, NodeRole, NodeSpecification,
+    NodeStatus, StoreHealth,
 };
 use amafu_domain::{Change, NodeName, Object, ObjectId, ObjectName, ObjectReference, ZoneName};
 use amafu_interfaces::objects::{apply, get, remove};
 use amafu_interfaces::{
-    ActionError, BootSlots, Clock, ClusterAddressClaim, ConsensusMembership, Consistency, Store,
+    ActionError, BootSlots, Clock, ClusterAddressClaim, ConsensusMembership, Consistency, NodeLeaseState,
+    Store,
 };
 use amafu_reconciler::{Controller, KeyMapping, WatchedKind};
 use time::OffsetDateTime;
@@ -37,6 +38,7 @@ pub struct LocalReport {
     pub boot: Option<BootReport>,
     pub store: Option<StoreHealth>,
     pub holds_cluster_address: bool,
+    pub lease: Option<LeaseHealth>,
 }
 
 impl NodeIdentity {
@@ -53,6 +55,7 @@ impl NodeIdentity {
             software_version: self.software_version.clone(),
             last_heartbeat: Some(now),
             boot: report.boot,
+            lease: report.lease,
         }
     }
 
@@ -73,12 +76,19 @@ pub struct NodeController {
     boot_slots: Option<Arc<dyn BootSlots>>,
     consensus: Option<Arc<dyn ConsensusMembership>>,
     cluster_address: Option<Arc<dyn ClusterAddressClaim>>,
+    lease: Option<NodeLeaseState>,
 }
 
 impl NodeController {
     #[must_use]
     pub fn new(identity: NodeIdentity, store: Arc<dyn Store>, clock: Arc<dyn Clock>) -> Self {
-        Self { identity, store, clock, boot_slots: None, consensus: None, cluster_address: None }
+        Self { identity, store, clock, boot_slots: None, consensus: None, cluster_address: None, lease: None }
+    }
+
+    #[must_use]
+    pub fn with_lease(mut self, lease: NodeLeaseState) -> Self {
+        self.lease = Some(lease);
+        self
     }
 
     #[must_use]
@@ -108,6 +118,7 @@ impl NodeController {
             boot: self.boot_slots.as_ref().map(|boot_slots| boot_slots.report()),
             store: self.consensus.as_ref().and_then(|consensus| consensus.health()),
             holds_cluster_address: self.cluster_address.as_ref().is_some_and(|claim| claim.holds()),
+            lease: self.lease.as_ref().and_then(NodeLeaseState::renewal_health),
         }
     }
 
