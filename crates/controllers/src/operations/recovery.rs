@@ -185,6 +185,9 @@ impl ReleaseAssignments {
 impl Step for ReleaseAssignments {
     async fn is_complete(&self, context: &OperationContext<'_>) -> Result<bool, ActionError> {
         let lease = lease_of(context.store, &self.node).await?;
+        if !lease.specification.is_lost {
+            return Ok(true);
+        }
         Ok(lease.specification.is_released
             && self.assigned_vms(context.store).await?.is_empty()
             && self.published_endpoints(context.store).await?.is_empty())
@@ -212,7 +215,7 @@ impl Step for ReleaseAssignments {
         self.readmit_on_storage(store).await?;
         change_node_lease(store, &self.node, None, |existing| {
             let lease = existing.ok_or(LeaseRefusal::Lost)?;
-            Ok(lease.released())
+            Ok(if lease.is_lost { lease.released() } else { lease.clone() })
         })
         .await
         .map_err(lease_failure)?;

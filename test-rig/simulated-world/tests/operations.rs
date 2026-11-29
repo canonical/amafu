@@ -611,3 +611,84 @@ mod lease_expiry_across_members {
         assert_eq!(mark_lost(100, 109, 120), Ok(()));
     }
 }
+
+#[cfg(test)]
+mod a_node_that_comes_back {
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    use amafu_controllers::operations::recovery::ReleaseAssignments;
+    use amafu_domain::kinds::node_lease::{LeaseTerms, NodeLease, NodeLeaseSpecification};
+    use amafu_domain::kinds::operation::{Operation, OperationSpecification};
+    use amafu_domain::kinds::vm::{Vm, VmSpecification, VmStatus};
+    use amafu_domain::{
+        Change, NodeName, Object, ObjectId, ObjectName, ObjectReference, ProjectName, Resource,
+    };
+    use amafu_interfaces::objects::{apply, get};
+    use amafu_interfaces::{Consistency, Fence};
+    use amafu_reconciler::{OperationContext, Step};
+    use amafu_simulated_world::VirtualClock;
+    use amafu_simulated_world::fakes::storage::{FakeBackends, FakeStorage};
+    use amafu_simulated_world::fakes::store::MemoryStore;
+    use futures::executor::block_on;
+    use time::OffsetDateTime;
+
+    fn node() -> NodeName {
+        NodeName::new("node-1").unwrap()
+    }
+
+    fn create<R: Resource>(
+        store: &MemoryStore,
+        project: Option<ProjectName>,
+        name: &str,
+        specification: R::Specification,
+    ) {
+        let name = ObjectName::new(name).unwrap();
+        block_on(apply::<R>(
+            store,
+            &ObjectReference::of::<R>(project.clone(), name.clone()),
+            Change::Create {
+                id: ObjectId::from_uuid(uuid::Uuid::new_v4()),
+                name,
+                project,
+                labels: BTreeMap::new(),
+                specification,
+            },
+        ))
+        .unwrap();
+    }
+
+    #[test]
+    fn a_release_whose_node_already_took_a_new_lease_is_finished_and_leaves_its_vms_alone() {
+        let store = MemoryStore::new();
+        let terms = LeaseTerms::new(std::time::Duration::from_secs(8), std::time::Duration::from_secs(8));
+        let renewed = NodeLeaseSpecification {
+            epoch: 9,
+            renewed_at: OffsetDateTime::UNIX_EPOCH,
+            terms,
+            is_lost: false,
+            is_released: false,
+        };
+        create::<NodeLease>(&store, None, "node-1", renewed);
+        let project = ProjectName::new("project-a").unwrap();
+        create::<Vm>(&store, Some(project.clone()), "web", VmSpecification::small());
+        let vm = ObjectReference::of::<Vm>(Some(project), ObjectName::new("web").unwrap());
+        let placed = VmStatus { node: Some(node()), ..VmStatus::default() };
+        block_on(apply::<Vm>(&store, &vm, Change::UpdateStatus { observed_generation: 1, status: placed }))
+            .unwrap();
+        create::<Operation>(&store, None, "recovery-node-1-8", OperationSpecification::recovery(node()));
+        let reference = ObjectReference::of::<Operation>(None, ObjectName::new("recovery-node-1-8").unwrap());
+        let operation: Object<Operation> =
+            block_on(get::<Operation>(&store, &reference, Consistency::Linearizable)).unwrap().unwrap();
+        let clock = VirtualClock::starting_at(OffsetDateTime::UNIX_EPOCH);
+        let fence = Fence { name: String::from("operations"), token: 1 };
+        let context = OperationContext { operation: &operation, store: &store, clock: &clock, fence: &fence };
+        let step = ReleaseAssignments {
+            node: node(),
+            storage: Arc::new(FakeStorage::new(node(), FakeBackends::new())),
+        };
+        assert_eq!(block_on(step.is_complete(&context)), Ok(true));
+        let still_placed = block_on(get::<Vm>(&store, &vm, Consistency::Linearizable)).unwrap().unwrap();
+        assert_eq!(still_placed.status.node, Some(node()));
+    }
+}
