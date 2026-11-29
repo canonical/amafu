@@ -30,6 +30,19 @@ impl VirtualClock {
         Self { state: Arc::new(Mutex::new(ClockState { now, next_timer: 0, timers: BTreeMap::new() })) }
     }
 
+    pub fn advance_by(&self, duration: Duration) {
+        let due = {
+            let mut state = lock(&self.state);
+            state.now += duration;
+            let now = state.now;
+            let later = state.timers.split_off(&(now, u64::MAX));
+            std::mem::replace(&mut state.timers, later)
+        };
+        for waker in due.into_values() {
+            waker.wake();
+        }
+    }
+
     #[must_use]
     pub fn advance_to_next_timer(&self) -> bool {
         let due = {
