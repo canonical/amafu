@@ -17,6 +17,7 @@ pub mod local_disks;
 pub mod lxd;
 pub mod network;
 pub mod node_image;
+pub mod node_inspection;
 pub mod node_lease;
 pub mod objects;
 pub mod provisioning;
@@ -53,6 +54,10 @@ pub use network::{
     RealizedNetwork, RemoteEndpoint, Segment, SegmentKey,
 };
 pub use node_image::{ImageSigningKey, ImageTrustError, TrustedImageKeys};
+pub use node_inspection::{
+    CONSOLE_BYTES_AT_MOST, LOG_LINES_AT_MOST, LogQuery, NODE_INSPECTION_PORT, NoNodeInspector, NodeEndpoint,
+    NodeInspector, NodeLog, VmConsole,
+};
 pub use node_lease::{HeldNodeLease, NodeLeaseAuthority, NodeLeaseError, NodeLeaseGrant, NodeLeaseState};
 pub use objects::ObjectStoreError;
 pub use provisioning::{Installation, MachineName, MachineProvisioner, MachineState, ProvisioningError};
