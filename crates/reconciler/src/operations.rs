@@ -252,10 +252,12 @@ async fn finish<K: Runnable>(
     context: &OperationContext<'_, K>,
     outcome: OperationOutcome,
 ) -> Result<(), ActionError> {
+    let finished_at = context.clock.now();
     record(context, |status| {
         status.outcome.is_none().then(|| OperationStatus {
             outcome: Some(outcome.clone()),
             current_step: None,
+            finished_at: Some(finished_at),
             ..status.clone()
         })
     })

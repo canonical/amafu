@@ -15,6 +15,8 @@ use crate::validation::{Validate, ValidationError};
 pub const MAXIMUM_STEPS: usize = 10_000;
 const MAXIMUM_ERROR_LENGTH: usize = 1_000;
 pub const MAXIMUM_ATTEMPTS: u32 = 1000;
+pub const FINISHED_KEPT_FOR: std::time::Duration = std::time::Duration::from_secs(7 * 24 * 60 * 60);
+pub const FAILED_KEPT_FOR: std::time::Duration = std::time::Duration::from_secs(30 * 24 * 60 * 60);
 const FIRST_RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(1);
 const LONGEST_RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(30);
 
@@ -479,6 +481,8 @@ pub struct OperationStatus {
     pub outcome: Option<OperationOutcome>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub finished_steps: Vec<FinishedStep>,
+    #[serde(default, with = "time::serde::rfc3339::option", skip_serializing_if = "Option::is_none")]
+    pub finished_at: Option<OffsetDateTime>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -499,6 +503,18 @@ impl OperationStatus {
     #[must_use]
     pub fn touched_steps(&self) -> usize {
         self.completed_steps + usize::from(self.current_step.is_some())
+    }
+
+    #[must_use]
+    pub fn is_expired(&self, now: OffsetDateTime) -> bool {
+        let kept_for = match self.outcome {
+            None => return false,
+            Some(OperationOutcome::Failed { .. }) => FAILED_KEPT_FOR,
+            Some(OperationOutcome::Succeeded | OperationOutcome::Cancelled) => FINISHED_KEPT_FOR,
+        };
+        let finished_at =
+            self.finished_at.or_else(|| self.finished_steps.last().map(|step| step.finished_at));
+        finished_at.is_some_and(|finished_at| now >= finished_at + kept_for)
     }
 }
 
@@ -543,6 +559,27 @@ impl StepPlan for OperationSpecification {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finished_operations_are_kept_a_week_and_failed_ones_a_month() {
+        let finished_at = OffsetDateTime::UNIX_EPOCH;
+        let day = time::Duration::days(1);
+        let succeeded = OperationStatus {
+            outcome: Some(OperationOutcome::Succeeded),
+            finished_at: Some(finished_at),
+            ..OperationStatus::default()
+        };
+        assert!(!succeeded.is_expired(finished_at + day * 6));
+        assert!(succeeded.is_expired(finished_at + day * 7));
+        let failed = OperationStatus {
+            outcome: Some(OperationOutcome::Failed { reason: String::from("no") }),
+            ..succeeded.clone()
+        };
+        assert!(!failed.is_expired(finished_at + day * 29));
+        assert!(failed.is_expired(finished_at + day * 30));
+        let running = OperationStatus { outcome: None, ..succeeded };
+        assert!(!running.is_expired(finished_at + day * 365));
+    }
 
     fn progressed(completed_steps: usize) -> OperationStatus {
         OperationStatus { completed_steps, ..OperationStatus::default() }

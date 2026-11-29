@@ -9,21 +9,24 @@ use std::time::Duration;
 
 use amafu_domain::kinds::operation::Operation;
 use amafu_domain::step_plan::Runnable;
-use amafu_domain::{Object, ObjectReference};
-use amafu_interfaces::objects::{get, list, remove};
+use amafu_domain::{Change, Object, ObjectReference};
+use amafu_interfaces::objects::{apply, get, list, remove};
 use amafu_interfaces::{ActionError, Clock, Consistency, Fence, Store};
 use amafu_reconciler::{
     Controller, KeyMapping, OperationContext, Progress, StepRegistry, WatchedKind, advance,
 };
+use time::OffsetDateTime;
 
 const PROGRESS_POLL: Duration = Duration::from_millis(250);
 const MAXIMUM_STEPS_PER_PASS: usize = 16;
+const EXPIRY_CHECK: Duration = Duration::from_secs(60 * 60);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OperationObservation {
     Absent,
     Running,
     Finished { is_deleting: bool },
+    Expired,
     Abandoned,
 }
 
@@ -31,12 +34,19 @@ pub enum OperationObservation {
 pub enum OperationAction {
     Advance,
     Remove,
+    Expire,
 }
 
 #[must_use]
-pub fn observe_operation<K: Runnable>(operation: Option<&Object<K>>) -> OperationObservation {
+pub fn observe_operation<K: Runnable>(
+    operation: Option<&Object<K>>,
+    now: OffsetDateTime,
+) -> OperationObservation {
     match operation {
         None => OperationObservation::Absent,
+        Some(operation) if !operation.metadata.is_deleting && operation.status.is_expired(now) => {
+            OperationObservation::Expired
+        }
         Some(operation) if operation.status.is_finished() => {
             OperationObservation::Finished { is_deleting: operation.metadata.is_deleting }
         }
@@ -58,6 +68,7 @@ pub fn plan_operation(observation: OperationObservation) -> Vec<OperationAction>
         OperationObservation::Finished { is_deleting: true } | OperationObservation::Abandoned => {
             vec![OperationAction::Remove]
         }
+        OperationObservation::Expired => vec![OperationAction::Expire],
         OperationObservation::Absent | OperationObservation::Finished { is_deleting: false } => Vec::new(),
     }
 }
@@ -131,7 +142,7 @@ impl<K: RunnerKind> Controller for OperationsController<K> {
 
     async fn observe(&self, key: &ObjectReference) -> Result<OperationObservation, ActionError> {
         let operation = get::<K>(self.store.as_ref(), key, Consistency::Linearizable).await?;
-        Ok(observe_operation(operation.as_ref()))
+        Ok(observe_operation(operation.as_ref(), self.clock.now()))
     }
 
     fn plan(&self, observation: &OperationObservation) -> Vec<OperationAction> {
@@ -142,11 +153,19 @@ impl<K: RunnerKind> Controller for OperationsController<K> {
         match action {
             OperationAction::Advance => self.advance_until_waiting(key).await,
             OperationAction::Remove => Ok(remove::<K>(self.store.as_ref(), key).await?),
+            OperationAction::Expire => {
+                apply::<K>(self.store.as_ref(), key, Change::Delete).await?;
+                Ok(remove::<K>(self.store.as_ref(), key).await?)
+            }
         }
     }
 
     fn revisit_after(&self, observation: &OperationObservation) -> Option<Duration> {
-        (*observation == OperationObservation::Running).then_some(PROGRESS_POLL)
+        match observation {
+            OperationObservation::Running => Some(PROGRESS_POLL),
+            OperationObservation::Finished { is_deleting: false } => Some(EXPIRY_CHECK),
+            _ => None,
+        }
     }
 }
 
@@ -164,5 +183,6 @@ mod tests {
         );
         assert_eq!(plan_operation(OperationObservation::Abandoned), vec![OperationAction::Remove]);
         assert_eq!(plan_operation(OperationObservation::Absent), Vec::new());
+        assert_eq!(plan_operation(OperationObservation::Expired), vec![OperationAction::Expire]);
     }
 }
