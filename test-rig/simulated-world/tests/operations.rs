@@ -27,6 +27,7 @@ mod resuming {
         Succeeds,
         FailsPermanently,
         FailsForNow,
+        NeverFinishes,
         CrashesAfterEffect,
     }
 
@@ -76,6 +77,7 @@ mod resuming {
                 }
                 Behaviour::FailsPermanently => Err(ActionError::invalid("the destination refused the VM")),
                 Behaviour::FailsForNow => Err(ActionError::retryable("the node does not answer")),
+                Behaviour::NeverFinishes => Ok(()),
                 Behaviour::CrashesAfterEffect => {
                     ledger.applied.insert(self.index, true);
                     self.store.set_unavailable(true);
@@ -215,13 +217,13 @@ mod resuming {
     #[test]
     fn a_failure_past_the_switch_over_keeps_retrying_instead_of_rolling_back() {
         let migration = OperationSpecification::migration(vm("web-1"), None);
-        let harness = Harness::new(migration, BTreeMap::from([(3, Behaviour::FailsPermanently)]));
+        let harness = Harness::new(migration, BTreeMap::from([(4, Behaviour::FailsPermanently)]));
         for _ in 0..10 {
             let _ = harness.advance_once();
         }
         let stuck = harness.operation();
         assert_eq!(stuck.status.outcome, None);
-        assert_eq!(stuck.status.completed_steps, 3);
+        assert_eq!(stuck.status.completed_steps, 4);
         assert!(
             stuck
                 .status
@@ -257,6 +259,33 @@ mod resuming {
             "{:?}",
             finished.status.outcome
         );
+    }
+
+    #[test]
+    fn an_announcement_that_cannot_happen_ends_the_migration_without_undoing_it() {
+        let migration = OperationSpecification::migration(vm("web-1"), None);
+        let harness = Harness::new(migration, BTreeMap::from([(3, Behaviour::FailsPermanently)]));
+        let finished = harness.advance_until_finished();
+        assert!(matches!(finished.status.outcome, Some(OperationOutcome::Failed { .. })));
+        assert_eq!(harness.ledger.lock().unwrap().undos, Vec::<usize>::new());
+    }
+
+    #[test]
+    fn a_migration_step_past_its_deadline_is_rolled_back() {
+        let migration = OperationSpecification::migration(vm("web-1"), None);
+        let harness = Harness::new(migration, BTreeMap::from([(1, Behaviour::NeverFinishes)]));
+        for _ in 0..5 {
+            harness.advance_once().unwrap();
+        }
+        assert_eq!(harness.operation().status.outcome, None);
+        harness.clock.advance_by(std::time::Duration::from_secs(31 * 60));
+        let finished = harness.advance_until_finished();
+        assert!(
+            matches!(&finished.status.outcome, Some(OperationOutcome::Failed { reason }) if reason.contains("did not finish within 1800 seconds")),
+            "{:?}",
+            finished.status.outcome
+        );
+        assert_eq!(harness.ledger.lock().unwrap().undos, vec![1, 0]);
     }
 
     #[test]

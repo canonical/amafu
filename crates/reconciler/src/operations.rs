@@ -79,8 +79,20 @@ pub async fn advance<K: Runnable>(
         return Ok(Progress::Waiting);
     }
     let has_given_up = status.current_step.as_ref().is_some_and(StepProgress::has_given_up);
+    let overdue = step_specification.deadline().filter(|deadline| {
+        status
+            .current_step
+            .as_ref()
+            .is_some_and(|progress| context.clock.now() > progress.started_at + *deadline)
+    });
     let step = registry.build(step_specification)?;
-    match attempt(step.as_ref(), context).await.map_err(|error| give_up_after_many(error, has_given_up)) {
+    let outcome = match attempt(step.as_ref(), context).await {
+        Ok(false) if let Some(deadline) = overdue => {
+            Err(ActionError::invalid(format!("it did not finish within {} seconds", deadline.as_secs())))
+        }
+        outcome => outcome,
+    };
+    match outcome.map_err(|error| give_up_after_many(error, has_given_up)) {
         Ok(true) => {
             complete_step(context, index).await?;
             Ok(Progress::Advanced)

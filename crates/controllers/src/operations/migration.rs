@@ -213,7 +213,10 @@ impl Step for AnnounceAddresses {
         let vm = vm_object(store, &self.vm).await?;
         let Some(destination) = this_migration(&vm, context).map(|migration| migration.destination.clone())
         else {
-            return Ok(false);
+            return Err(ActionError::invalid(format!(
+                "{} is no longer moving under this operation",
+                self.vm.name
+            )));
         };
         let endpoints =
             list::<NetworkEndpoint>(store, Some(&self.vm.project), Consistency::Linearizable).await?;

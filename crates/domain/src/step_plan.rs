@@ -7,6 +7,10 @@ pub trait PlannedStep: Clone + PartialEq + Send + Sync {
     fn can_be_undone(&self) -> bool;
 
     fn can_be_abandoned(&self) -> bool;
+
+    fn deadline(&self) -> Option<std::time::Duration> {
+        None
+    }
 }
 
 pub trait StepPlan {

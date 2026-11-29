@@ -169,6 +169,17 @@ impl StepSpecification {
     }
 
     #[must_use]
+    pub fn deadline(&self) -> Option<std::time::Duration> {
+        let minutes = match self {
+            Self::PrepareDestination { .. } | Self::SwitchOver { .. } | Self::AnnounceAddresses { .. } => 5,
+            Self::CleanUpSource { .. } => 10,
+            Self::CopyMemory { .. } => 30,
+            _ => return None,
+        };
+        Some(std::time::Duration::from_secs(minutes * 60))
+    }
+
+    #[must_use]
     pub fn can_be_undone(&self) -> bool {
         matches!(
             self,
@@ -187,6 +198,7 @@ impl StepSpecification {
             self,
             Self::VerifyImage
                 | Self::SetClusterImage
+                | Self::AnnounceAddresses { .. }
                 | Self::Evacuate { .. }
                 | Self::WriteInactiveSlot { .. }
                 | Self::RebootIntoSlot { .. }
@@ -502,6 +514,10 @@ impl PlannedStep for StepSpecification {
     fn can_be_abandoned(&self) -> bool {
         StepSpecification::can_be_abandoned(self)
     }
+
+    fn deadline(&self) -> Option<std::time::Duration> {
+        StepSpecification::deadline(self)
+    }
 }
 
 impl StepPlan for OperationSpecification {
@@ -546,7 +562,7 @@ mod tests {
     }
 
     #[test]
-    fn a_migration_past_its_switch_over_cannot_stop() {
+    fn a_migration_past_its_switch_over_stops_only_while_it_waits_for_its_addresses() {
         let migration = OperationSpecification::migration(
             VmReference {
                 project: ProjectName::new("project-a").unwrap(),
@@ -555,7 +571,8 @@ mod tests {
             None,
         );
         assert!(migration.can_stop_now(&progressed(1)));
-        assert!(!migration.can_stop_now(&progressed(3)));
+        assert!(migration.can_stop_now(&progressed(3)));
+        assert!(!migration.can_stop_now(&progressed(4)));
     }
 
     fn node(name: &str) -> NodeName {
@@ -659,7 +676,7 @@ mod tests {
     }
 
     #[test]
-    fn upgrade_steps_may_be_abandoned_but_recovery_and_migration_steps_may_not() {
+    fn upgrade_steps_and_waiting_for_addresses_may_be_abandoned_but_recovery_steps_may_not() {
         assert!(
             OperationSpecification::upgrade(upgrade_plan())
                 .steps
@@ -672,12 +689,13 @@ mod tests {
                 .iter()
                 .any(StepSpecification::can_be_abandoned)
         );
-        assert!(
-            !OperationSpecification::migration(vm("web-1"), None)
-                .steps
-                .iter()
-                .any(StepSpecification::can_be_abandoned)
-        );
+        let abandonable: Vec<&str> = OperationSpecification::migration(vm("web-1"), None)
+            .steps
+            .iter()
+            .filter(|step| step.can_be_abandoned())
+            .map(StepSpecification::name)
+            .collect();
+        assert_eq!(abandonable, ["announce-addresses"]);
     }
 
     #[test]
