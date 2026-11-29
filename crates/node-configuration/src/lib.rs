@@ -218,7 +218,7 @@ pub struct StateSection {
 }
 
 const DEFAULT_HEARTBEAT_MILLISECONDS: u64 = 500;
-const DEFAULT_LEADER_LEASE_MILLISECONDS: u64 = 2000;
+const DEFAULT_LEADER_LEASE_MILLISECONDS: u64 = 3000;
 
 fn default_heartbeat_milliseconds() -> u64 {
     DEFAULT_HEARTBEAT_MILLISECONDS
