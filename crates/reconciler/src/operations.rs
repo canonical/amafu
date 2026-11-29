@@ -70,8 +70,17 @@ pub async fn advance<K: Runnable>(
     if status.current_step.is_none() {
         start_step(context, index).await?;
     }
+    let is_too_early = status
+        .current_step
+        .as_ref()
+        .and_then(StepProgress::next_attempt_at)
+        .is_some_and(|next| context.clock.now() < next);
+    if is_too_early {
+        return Ok(Progress::Waiting);
+    }
+    let has_given_up = status.current_step.as_ref().is_some_and(StepProgress::has_given_up);
     let step = registry.build(step_specification)?;
-    match attempt(step.as_ref(), context).await {
+    match attempt(step.as_ref(), context).await.map_err(|error| give_up_after_many(error, has_given_up)) {
         Ok(true) => {
             complete_step(context, index).await?;
             Ok(Progress::Advanced)
@@ -94,6 +103,14 @@ pub async fn advance<K: Runnable>(
                 step_specification.name()
             )))
         }
+    }
+}
+
+fn give_up_after_many(error: ActionError, has_given_up: bool) -> ActionError {
+    if has_given_up && error.is_retryable() {
+        ActionError::invalid(format!("gave up after many attempts: {error}"))
+    } else {
+        error
     }
 }
 
@@ -194,10 +211,11 @@ async fn record_failed_attempt<K: Runnable>(
     error: &ActionError,
 ) -> Result<(), ActionError> {
     let message = error.to_string();
+    let at = context.clock.now();
     record(context, |status| {
         let progress = status.current_step.as_ref()?;
         (status.completed_steps == index && status.rollback.is_none()).then(|| OperationStatus {
-            current_step: Some(progress.failed_attempt(&message)),
+            current_step: Some(progress.failed_attempt(&message, at)),
             ..status.clone()
         })
     })

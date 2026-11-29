@@ -14,6 +14,9 @@ use crate::validation::{Validate, ValidationError};
 
 pub const MAXIMUM_STEPS: usize = 10_000;
 const MAXIMUM_ERROR_LENGTH: usize = 1_000;
+pub const MAXIMUM_ATTEMPTS: u32 = 1000;
+const FIRST_RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(1);
+const LONGEST_RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(30);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Operation;
@@ -385,19 +388,39 @@ pub struct StepProgress {
     pub last_error: Option<String>,
     #[serde(with = "time::serde::rfc3339")]
     pub started_at: OffsetDateTime,
+    #[serde(default, with = "time::serde::rfc3339::option", skip_serializing_if = "Option::is_none")]
+    pub last_attempt_at: Option<OffsetDateTime>,
 }
 
 impl StepProgress {
     #[must_use]
     pub fn started(at: OffsetDateTime) -> Self {
-        Self { attempts: 0, last_error: None, started_at: at }
+        Self { attempts: 0, last_error: None, started_at: at, last_attempt_at: None }
     }
 
     #[must_use]
-    pub fn failed_attempt(&self, error: &str) -> Self {
+    pub fn failed_attempt(&self, error: &str, at: OffsetDateTime) -> Self {
         let mut last_error = error.to_owned();
         last_error.truncate(MAXIMUM_ERROR_LENGTH);
-        Self { attempts: self.attempts.saturating_add(1), last_error: Some(last_error), ..self.clone() }
+        Self {
+            attempts: self.attempts.saturating_add(1),
+            last_error: Some(last_error),
+            last_attempt_at: Some(at),
+            ..self.clone()
+        }
+    }
+
+    #[must_use]
+    pub fn next_attempt_at(&self) -> Option<OffsetDateTime> {
+        let last = self.last_attempt_at?;
+        let exponent = self.attempts.saturating_sub(1).min(5);
+        let delay = (FIRST_RETRY_DELAY * (1_u32 << exponent)).min(LONGEST_RETRY_DELAY);
+        Some(last + delay)
+    }
+
+    #[must_use]
+    pub fn has_given_up(&self) -> bool {
+        self.attempts >= MAXIMUM_ATTEMPTS
     }
 }
 

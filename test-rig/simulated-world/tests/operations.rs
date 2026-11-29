@@ -26,6 +26,7 @@ mod resuming {
     enum Behaviour {
         Succeeds,
         FailsPermanently,
+        FailsForNow,
         CrashesAfterEffect,
     }
 
@@ -74,6 +75,7 @@ mod resuming {
                     Ok(())
                 }
                 Behaviour::FailsPermanently => Err(ActionError::invalid("the destination refused the VM")),
+                Behaviour::FailsForNow => Err(ActionError::retryable("the node does not answer")),
                 Behaviour::CrashesAfterEffect => {
                     ledger.applied.insert(self.index, true);
                     self.store.set_unavailable(true);
@@ -228,6 +230,33 @@ mod resuming {
                 .is_some_and(|step| step.attempts > 0 && step.last_error.is_some())
         );
         assert_eq!(harness.ledger.lock().unwrap().undos, Vec::<usize>::new());
+    }
+
+    #[test]
+    fn a_failing_step_is_not_tried_again_before_its_backoff_ends() {
+        let harness = Harness::new(upgrade_of_two_nodes(), BTreeMap::from([(0, Behaviour::FailsForNow)]));
+        assert!(harness.advance_once().is_err());
+        assert!(harness.advance_once().is_err() || harness.ledger.lock().unwrap().runs.len() == 1);
+        assert_eq!(harness.advance_once(), Ok(Progress::Waiting));
+        let runs = harness.ledger.lock().unwrap().runs.len();
+        harness.clock.advance_by(std::time::Duration::from_secs(60));
+        assert!(harness.advance_once().is_err());
+        assert_eq!(harness.ledger.lock().unwrap().runs.len(), runs + 1);
+    }
+
+    #[test]
+    fn a_step_that_keeps_failing_is_given_up_and_rolled_back() {
+        let harness = Harness::new(upgrade_of_two_nodes(), BTreeMap::from([(0, Behaviour::FailsForNow)]));
+        for _ in 0..=amafu_domain::kinds::operation::MAXIMUM_ATTEMPTS {
+            let _ = harness.advance_once();
+            harness.clock.advance_by(std::time::Duration::from_secs(60));
+        }
+        let finished = harness.advance_until_finished();
+        assert!(
+            matches!(&finished.status.outcome, Some(OperationOutcome::Failed { reason }) if reason.contains("gave up")),
+            "{:?}",
+            finished.status.outcome
+        );
     }
 
     #[test]
