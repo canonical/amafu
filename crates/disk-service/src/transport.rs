@@ -4,7 +4,7 @@ use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use amafu_api::server::{crypto_provider, parse_certificates};
-use amafu_blockstore::protocol::{DISK_SERVICE_PORT, REQUEST_HEADER};
+use amafu_blockstore::protocol::{DISK_SERVICE_PORT, REQUEST_HEADER, paths};
 use amafu_domain::NodeName;
 use amafu_domain::kinds::block_device::DiskId;
 use bytes::Bytes;
@@ -16,6 +16,19 @@ use crate::placement::PeerError;
 
 pub const DISK_HEADER: &str = "x-amafu-disk";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+const PING_TIMEOUT: Duration = Duration::from_secs(1);
+const REPLICATION_TIMEOUT: Duration = Duration::from_secs(3);
+const CLIENT_TIMEOUT: Duration = Duration::from_secs(6);
+
+#[must_use]
+pub fn timeout_for(path: &str) -> Duration {
+    match path {
+        paths::PING => PING_TIMEOUT,
+        paths::REPLICATE => REPLICATION_TIMEOUT,
+        paths::CLIENT_READ | paths::CLIENT_WRITE => CLIENT_TIMEOUT,
+        _ => REQUEST_TIMEOUT,
+    }
+}
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -77,7 +90,6 @@ impl StorageTransport {
             .resolve(node.as_str(), SocketAddr::V4(address))
             .http2_prior_knowledge()
             .connect_timeout(CONNECT_TIMEOUT)
-            .timeout(REQUEST_TIMEOUT)
             .build()
             .map_err(invalid)?;
         clients.insert(node.clone(), (address, client.clone()));
@@ -98,6 +110,7 @@ impl StorageTransport {
         let mut call = client
             .post(url)
             .header(REQUEST_HEADER, serde_json::to_string(request).map_err(invalid)?)
+            .timeout(timeout_for(path))
             .body(body);
         if let Some(disk) = disk {
             call = call.header(DISK_HEADER, disk.to_string());
@@ -113,4 +126,16 @@ impl StorageTransport {
 fn rustls_pem_key(pem: &str) -> Result<rustls::pki_types::PrivateKeyDer<'static>, PeerError> {
     use rustls::pki_types::pem::PemObject;
     rustls::pki_types::PrivateKeyDer::from_pem_slice(pem.as_bytes()).map_err(invalid)
+}
+
+#[cfg(test)]
+mod timeout_tests {
+    use super::*;
+
+    #[test]
+    fn a_client_outwaits_the_replication_its_primary_waits_for() {
+        assert!(timeout_for(paths::CLIENT_WRITE) > timeout_for(paths::REPLICATE));
+        assert!(timeout_for(paths::PING) < timeout_for(paths::REPLICATE));
+        assert_eq!(timeout_for(paths::WHOLE_EXTENT), REQUEST_TIMEOUT);
+    }
 }
