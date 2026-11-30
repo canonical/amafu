@@ -45,7 +45,8 @@ UNIT
 
 install -d -o "$SERVICE_USER" -g "$SERVICE_GROUP" "/var/lib/${SERVICE_NAME}"
 systemctl daemon-reload
-systemctl enable --now "${SERVICE_NAME}.service"
+systemctl enable "${SERVICE_NAME}.service"
+systemctl restart "${SERVICE_NAME}.service"
 systemctl --no-pager --full status "${SERVICE_NAME}.service" | sed -n '1,12p'
 IP="$(hostname -I | awk '{print $1}')"
 echo "Website URL: http://${IP}:${LISTEN##*:}/"
