@@ -6,7 +6,7 @@ use amafu_blockstore::protocol::{
     Adopt, ClientDiscard, ClientRead, ClientWrite, DeleteExtents, FetchExtent, GroupInventory,
     InventoryEntry, Outcome, Ping, ReplicatedWrite, Tombstone, WholeExtent,
 };
-use amafu_blockstore::recovery::{ExtentState, ExtentVersions, FrozenCopy, differences};
+use amafu_blockstore::recovery::{ExtentState, ExtentVersions, FrozenCopy, differences, unneeded_frozen};
 use amafu_blockstore::rules::{
     DiskView, Refusal, Stamp, check_client_request, check_member_request, check_replication,
 };
@@ -469,11 +469,38 @@ impl DiskService {
     }
 
     pub async fn forget_volume(&self, volume: Uuid) -> Answer<()> {
+        for copy in self.extents.frozen_copies(|extent| extent.volume == volume) {
+            let _extent = self.extent_locks.lock(&copy.extent).await;
+            self.on_disk(move |extents| extents.forget_frozen(copy)).await?;
+        }
         for (extent, _) in self.extents.inventory(|extent| extent.volume == volume) {
             let _extent = self.extent_locks.lock(&extent).await;
             self.on_disk(move |extents| extents.delete(extent)).await?;
         }
         Ok(())
+    }
+
+    #[must_use]
+    pub fn extent_states(&self) -> ExtentVersions {
+        self.extents.states(|_| true)
+    }
+
+    pub async fn forget_unneeded_frozen(
+        &self,
+        states: &ExtentVersions,
+        snapshots: &BTreeMap<Uuid, BTreeSet<u64>>,
+    ) {
+        let unneeded = unneeded_frozen(states, snapshots);
+        let count = unneeded.len();
+        for copy in unneeded {
+            let _extent = self.extent_locks.lock(&copy.extent).await;
+            if let Err(refusal) = self.on_disk(move |extents| extents.forget_frozen(copy)).await {
+                tracing::warn!(%refusal, ?copy, "a frozen extent no snapshot needs could not be forgotten");
+            }
+        }
+        if count > 0 {
+            tracing::info!(count, "forgot frozen extents that no snapshot reads any more");
+        }
     }
 
     pub async fn probe_peers(&self) -> bool {

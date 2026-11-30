@@ -20,9 +20,10 @@ pub struct SnapshotObservation {
     pub clones: Vec<Object<Volume>>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum SnapshotAction {
-    Take { volume: ObjectReference, generation: u64 },
+    Take { volume: Box<Object<Volume>>, generation: u64 },
+    Advance { volume: ObjectReference, generation: u64 },
     Report { observed_generation: u64, status: VolumeSnapshotStatus },
     Remove,
 }
@@ -77,10 +78,13 @@ pub fn plan_snapshot(observation: &SnapshotObservation) -> Vec<SnapshotAction> {
     };
     let Some(base) = &snapshot.status.base else {
         return vec![SnapshotAction::Take {
-            volume: volume.reference(),
+            volume: Box::new(volume.clone()),
             generation: provisioned.generation + 1,
         }];
     };
+    if provisioned.generation < base.generation {
+        return vec![SnapshotAction::Advance { volume: volume.reference(), generation: base.generation }];
+    }
     if snapshot.status.phase != SnapshotPhase::Pending {
         return Vec::new();
     }
@@ -111,24 +115,15 @@ impl VolumeSnapshotController {
     async fn take(
         &self,
         key: &ObjectReference,
-        volume: &ObjectReference,
+        volume: &Object<Volume>,
         generation: u64,
     ) -> Result<(), ActionError> {
         let store = self.store.as_ref();
-        let advanced = update_status::<Volume>(store, volume, |current| {
-            let provisioned = current.status.provisioned.as_ref()?;
-            (provisioned.generation + 1 == generation).then(|| {
-                let mut provisioned = provisioned.clone();
-                provisioned.generation = generation;
-                VolumeStatus { provisioned: Some(provisioned), ..current.status.clone() }
-            })
-        })
-        .await?;
-        let Some(provisioned) =
-            advanced.status.provisioned.filter(|provisioned| provisioned.generation == generation)
-        else {
-            return Err(ActionError::retryable("the volume's generation moved while the snapshot was taken"));
-        };
+        let provisioned = volume
+            .status
+            .provisioned
+            .clone()
+            .ok_or_else(|| ActionError::retryable("the volume is not provisioned"))?;
         let status = VolumeSnapshotStatus {
             phase: SnapshotPhase::Pending,
             base: Some(VolumeBase { identifier: provisioned.identifier.clone(), generation }),
@@ -140,6 +135,9 @@ impl VolumeSnapshotController {
         let snapshot = get::<VolumeSnapshot>(store, key, Consistency::Linearizable)
             .await?
             .ok_or_else(|| ActionError::retryable("the snapshot is gone"))?;
+        if snapshot.status.base.is_some() {
+            return Ok(());
+        }
         apply::<VolumeSnapshot>(
             store,
             key,
@@ -147,6 +145,19 @@ impl VolumeSnapshotController {
         )
         .await?;
         tracing::info!(snapshot = %key.name, generation, "took a snapshot");
+        Ok(())
+    }
+
+    async fn advance(&self, volume: &ObjectReference, generation: u64) -> Result<(), ActionError> {
+        update_status::<Volume>(self.store.as_ref(), volume, |current| {
+            let provisioned = current.status.provisioned.as_ref()?;
+            (provisioned.generation < generation).then(|| {
+                let mut provisioned = provisioned.clone();
+                provisioned.generation = generation;
+                VolumeStatus { provisioned: Some(provisioned), ..current.status.clone() }
+            })
+        })
+        .await?;
         Ok(())
     }
 }
@@ -204,6 +215,7 @@ impl Controller for VolumeSnapshotController {
         let store = self.store.as_ref();
         match action {
             SnapshotAction::Take { volume, generation } => self.take(key, &volume, generation).await?,
+            SnapshotAction::Advance { volume, generation } => self.advance(&volume, generation).await?,
             SnapshotAction::Report { observed_generation, status } => {
                 apply::<VolumeSnapshot>(store, key, Change::UpdateStatus { observed_generation, status })
                     .await?;
@@ -304,6 +316,12 @@ mod tests {
     fn a_new_snapshot_takes_the_next_generation_of_its_volume() {
         let actions = plan_snapshot(&observed(snapshot(None), volume(2, 2, false), None));
         assert!(matches!(actions.as_slice(), [SnapshotAction::Take { generation: 3, .. }]));
+    }
+
+    #[test]
+    fn a_recorded_snapshot_advances_its_volume_before_anything_else() {
+        let actions = plan_snapshot(&observed(snapshot(Some(3)), volume(2, 2, false), None));
+        assert!(matches!(actions.as_slice(), [SnapshotAction::Advance { generation: 3, .. }]));
     }
 
     #[test]

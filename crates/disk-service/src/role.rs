@@ -1,9 +1,10 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use amafu_domain::kinds::block_device::{BlockDevice, DeviceState, DiskId};
+use amafu_domain::kinds::volume::VolumeSnapshot;
 use amafu_domain::{Change, NodeName, Object, ObjectName, ObjectReference};
 use amafu_interfaces::objects::{apply, get, list};
 use amafu_interfaces::{ActionError, Consistency, Store};
@@ -23,6 +24,7 @@ const DUTIES_INTERVAL: Duration = Duration::from_secs(2);
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(3);
 const PROBE_INTERVAL: Duration = Duration::from_secs(1);
 const SCRUB_PAUSE: Duration = Duration::from_millis(200);
+const FROZEN_COPY_CHECK: Duration = Duration::from_secs(600);
 
 struct ClaimedDisk {
     device: ObjectName,
@@ -162,8 +164,34 @@ async fn perform_duties(service: Arc<DiskService>, store: Arc<dyn Store>, device
     tokio::join!(
         keep_beating(&service, store.as_ref(), &device),
         keep_probing(&service, store.as_ref(), &device),
-        look_after(&service)
+        look_after(&service),
+        keep_frozen_copies_tidy(&service, store.as_ref())
     );
+}
+
+async fn snapshot_generations(store: &dyn Store) -> Result<BTreeMap<uuid::Uuid, BTreeSet<u64>>, ActionError> {
+    let mut generations: BTreeMap<uuid::Uuid, BTreeSet<u64>> = BTreeMap::new();
+    for snapshot in list::<VolumeSnapshot>(store, None, Consistency::Linearizable).await? {
+        let Some(base) = snapshot.status.base else {
+            continue;
+        };
+        if let Ok(volume) = base.identifier.parse() {
+            generations.entry(volume).or_default().insert(base.generation);
+        }
+    }
+    Ok(generations)
+}
+
+async fn keep_frozen_copies_tidy(service: &DiskService, store: &dyn Store) {
+    let mut checks = tokio::time::interval(FROZEN_COPY_CHECK);
+    loop {
+        checks.tick().await;
+        let states = service.extent_states();
+        match snapshot_generations(store).await {
+            Ok(generations) => service.forget_unneeded_frozen(&states, &generations).await,
+            Err(error) => tracing::debug!(%error, "the snapshots cannot be listed to tidy frozen extents"),
+        }
+    }
 }
 
 async fn keep_probing(service: &DiskService, store: &dyn Store, device: &ObjectName) {

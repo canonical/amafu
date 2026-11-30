@@ -72,6 +72,26 @@ pub fn differences(primary: &ExtentVersions, member: &ExtentVersions) -> Differe
     }
 }
 
+#[must_use]
+pub fn unneeded_frozen(
+    states: &ExtentVersions,
+    snapshots: &BTreeMap<uuid::Uuid, BTreeSet<u64>>,
+) -> Vec<FrozenCopy> {
+    let mut unneeded = Vec::new();
+    for (extent, state) in states {
+        let taken = snapshots.get(&extent.volume);
+        let labels: Vec<u64> = state.frozen.iter().copied().collect();
+        for (position, label) in labels.iter().enumerate() {
+            let next = labels.get(position + 1).copied().unwrap_or(state.label);
+            let is_read = taken.is_some_and(|taken| taken.range(label + 1..=next).next().is_some());
+            if !is_read {
+                unneeded.push(FrozenCopy { extent: *extent, label: *label });
+            }
+        }
+    }
+    unneeded
+}
+
 #[cfg(test)]
 mod tests {
     use uuid::Uuid;
@@ -107,6 +127,16 @@ mod tests {
             }
         );
         assert!(differences(&primary, &primary).is_empty());
+    }
+
+    #[test]
+    fn a_frozen_copy_is_kept_only_while_a_snapshot_reads_it() {
+        let state = ExtentState { version: 9, label: 6, frozen: [0, 2, 4].into_iter().collect() };
+        let states = ExtentVersions::from([(extent(0), state)]);
+        let volume = extent(0).volume;
+        let snapshots = BTreeMap::from([(volume, BTreeSet::from([3, 6]))]);
+        assert_eq!(unneeded_frozen(&states, &snapshots), vec![FrozenCopy { extent: extent(0), label: 0 }]);
+        assert_eq!(unneeded_frozen(&states, &BTreeMap::new()).len(), 3);
     }
 
     #[test]
