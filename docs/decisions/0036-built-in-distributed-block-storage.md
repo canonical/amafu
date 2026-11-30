@@ -285,10 +285,25 @@ every block against the writes the guest was told succeeded.
 The pause is the time it takes to declare a copy unreachable (15 s without a heartbeat, or a majority of peers that
 cannot reach it), plus one controller pass.
 
-Known limits:
+### Failures tested again (26.11.58 and 26.11.59, 2026-11-30)
 
-- **Shorter pauses:** a primary should demote a copy that stops answering it directly, not wait for the placement
-  controller.
+| Failure | Longest pause, 26.11.53 | 26.11.58 | 26.11.59 | Acknowledged writes lost |
+| --- | --- | --- | --- | --- |
+| A node without the VM dies | 20.2 s | 16.6 s | 3.9 s | none |
+| Silent corruption on one disk | 2.2 s | 2.4 s | not rerun | none |
+| The VM's own node dies | 0.5 s after the restart | 1.4 s after the restart | not rerun | none |
+| One node's storage and bulk ports are cut | 20.2 s, 1 guest I/O error | 16.1 s, no errors | 3.9 s, no errors | none |
+| A disk is added, then another drained, while the guest writes | | | 1.5 s; the drain took 45 s | none |
+
+Peers now report a disk they cannot reach after two missed one-second pings, and the placement demotes it about
+2.7 s after the failure. The rest of the 16 s on 26.11.58 came from a write whose primary was the dead disk: it
+waited out the 6 s client timeout, then a placement refresh asked the nodes one at a time and hung on the dead
+connection. HTTP/2 liveness pings now drop a dead connection within about 1.5 s, and the client asks every node for
+the placement at once.
+
+The placement moved into two 64-group shards while the cluster ran, when 26.11.59 finalized feature level 4.
+
+Known limits:
 - **Partitions between two disks:** with two disks, or a link broken in one direction only, no majority can decide
   which disk is cut off, so writes to the affected groups wait until the link heals.
 - **Rolling upgrades with VMs running are untested.** VMs with network interfaces live-migrate since Cloud
