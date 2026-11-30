@@ -89,7 +89,6 @@ impl StoreAdmission<'_> {
             .await?;
         let is_sharding_enabled = self.is_enabled(Feature::ShardedPlacement).await?;
         storage_admission::check_placement_groups(reference, specification, is_sharding_enabled)?;
-        storage_admission::check_volume_source(self.store, reference, specification).await?;
         storage_admission::check_volume_encryption(self.store, reference, specification).await?;
         let are_snapshots_enabled = self.is_enabled(Feature::VolumeSnapshots).await?;
         storage_admission::check_snapshot(self.store, reference, specification, are_snapshots_enabled)

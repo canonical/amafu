@@ -259,7 +259,9 @@ Each step is a set of small commits and leaves the cluster working.
   - The controllers live in `amafu-controllers`, behind the `LocalDisks` trait.
 - **Durability:** copies only, 2 to 5. Erasure coding and compression are refused with a clear reason until the data
   path implements them.
-- **Volumes start empty:** snapshots and clones, and copying an image into a volume, are not built yet.
+- **Images and snapshots:** an image is copied into a new distributed volume extent by extent, leaving all-zero
+  extents out. qcow2 images with compressed clusters are read directly; images with backing files or encryption are
+  refused. Snapshots and clones are described in 0039.
 - **Disk I/O:** buffered writes followed by `fdatasync` on every copy, rather than O_DIRECT. Torn writes show up as
   checksum mismatches and are repaired from another copy.
 - **Disk names:** nodes have no udev, so a node links `/dev/disk/by-id` names itself, from each disk's WWID, or from

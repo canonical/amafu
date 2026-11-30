@@ -159,7 +159,7 @@ mod distributed_admission {
     }
 
     #[tokio::test]
-    async fn a_volume_on_a_distributed_backend_cannot_be_copied_from_an_image_yet() {
+    async fn a_volume_on_a_distributed_backend_can_be_made_from_an_image() {
         let (client, store) = api();
         run_feature_level(&store, Feature::DistributedStorage.introduced_in()).await;
         let disks = vec![
@@ -177,11 +177,7 @@ mod distributed_admission {
             encrypted: false,
             source_snapshot: None,
         };
-        let refused =
-            client.create::<Volume>(&ObjectName::new("root").unwrap(), &from_image).await.unwrap_err();
-        assert!(refused.to_string().contains("cannot be copied into them yet"), "{refused}");
-        let empty = VolumeSpecification { source_image: None, ..from_image };
-        client.create::<Volume>(&ObjectName::new("data").unwrap(), &empty).await.unwrap();
+        client.create::<Volume>(&ObjectName::new("root").unwrap(), &from_image).await.unwrap();
     }
 
     #[tokio::test]

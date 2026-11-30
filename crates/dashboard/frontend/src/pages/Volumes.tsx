@@ -13,7 +13,6 @@ import PageHeader from "../components/PageHeader";
 import Panel, { SubmitFooter } from "../components/Panel";
 import SearchHeader, { matches } from "../components/SearchHeader";
 import Status from "../components/Status";
-import { canCopyImages } from "./attachments";
 import { usePanel } from "../components/panels";
 import { useSubmission } from "../components/submission";
 import { gibibytes } from "../format";
@@ -30,9 +29,7 @@ function CreateVolumePanel({ onClose }: { onClose: () => void }) {
   const [sourceImage, setSourceImage] = useState("");
   const { isBusy, problem, submit } = useSubmission();
   const chosenBackend = backend || backends.items[0]?.metadata.name || "";
-  const backendObject = backends.items.find((candidate) => candidate.metadata.name === chosenBackend);
-  const takesImages = !backendObject || canCopyImages(backendObject);
-  const imageToCopy = takesImages ? sourceImage : "";
+  const imageToCopy = sourceImage;
   const specification = {
     size_gibibytes: size,
     backend: chosenBackend,
@@ -61,8 +58,6 @@ function CreateVolumePanel({ onClose }: { onClose: () => void }) {
         label="Clone from image"
         value={imageToCopy}
         onChange={(event) => setSourceImage(event.target.value)}
-        disabled={!takesImages}
-        help={takesImages ? undefined : "Volumes on a distributed backend start empty."}
         options={[{ value: "", label: "Empty" }, ...diskImages.map((image) => ({ value: image.metadata.name, label: image.metadata.name }))]}
       />
       <Command

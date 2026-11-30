@@ -54,35 +54,6 @@ pub async fn refuse_cluster_managed(
     Ok(())
 }
 
-pub async fn check_volume_source(
-    store: &dyn Store,
-    reference: &ObjectReference,
-    specification: &Value,
-) -> Result<(), Refusal> {
-    if reference.kind != Volume::KIND {
-        return Ok(());
-    }
-    let Ok(volume) = serde_json::from_value::<VolumeSpecification>(specification.clone()) else {
-        return Ok(());
-    };
-    let Some(image) = &volume.source_image else {
-        return Ok(());
-    };
-    let backend = ObjectReference::of::<StorageBackend>(None, volume.backend.clone());
-    let is_distributed =
-        get::<StorageBackend>(store, &backend, Consistency::Linearizable).await?.is_some_and(|backend| {
-            matches!(backend.specification.provider, StorageProviderSpecification::Distributed { .. })
-        });
-    if is_distributed {
-        return Err(Refusal::Unready(format!(
-            "{} is a distributed backend, and its volumes start empty: image {image} cannot be copied into them yet; \
-             put root disks on another backend",
-            volume.backend
-        )));
-    }
-    Ok(())
-}
-
 pub fn check_placement_groups(
     reference: &ObjectReference,
     specification: &Value,

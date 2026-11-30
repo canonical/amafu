@@ -48,7 +48,7 @@ function SourceStep({ name, setName, taken, source, setSource }: {
   const project = useProject();
   const images = useCollection<Image>({ plural: "images", project });
   const catalog = useCatalog();
-  const backends = useBackendChoices({ forImageCopies: true });
+  const backends = useBackendChoices();
   const volumes = useFreeVolumeChoices();
   const choices = imageChoices(images.items, catalog.entries, "virtual-machine");
   const picked = chosenImage(source.image, catalog.entries, "virtual-machine");
@@ -136,7 +136,7 @@ function isSourceReady(source: Source): boolean {
 export default function CreateVmWizard({ taken, onClose }: { taken: string[]; onClose: () => void }) {
   const project = useProject();
   const catalog = useCatalog();
-  const backends = useBackendChoices({ forImageCopies: true });
+  const backends = useBackendChoices();
   const freeVolumes = useFreeVolumeChoices();
   const [name, setName] = useState("");
   const [source, setSource] = useState<Source>({

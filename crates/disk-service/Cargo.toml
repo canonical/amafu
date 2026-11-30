@@ -16,6 +16,7 @@ async-trait.workspace = true
 axum.workspace = true
 bytes.workspace = true
 crc32fast.workspace = true
+flate2.workspace = true
 futures.workspace = true
 hex.workspace = true
 libublk = "0.4.8"

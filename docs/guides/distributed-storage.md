@@ -90,6 +90,7 @@ zeros instead, which can take hours on a large hard disk.
 
 ```sh
 amafu volume create data --size 100 --backend pool [--encrypted]
+amafu volume create root --size 20 --backend pool --from-image noble     # a root disk; qcow2 or raw images
 amafu volume grow data --size 200              # also while a VM uses it; volumes never shrink
 amafu volume limit data --iops 2000 --bandwidth 104857600 [--burst 10]
 amafu volume limit data --clear
