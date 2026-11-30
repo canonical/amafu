@@ -6,6 +6,12 @@ use crate::extent::ExtentAddress;
 use crate::rules::{Refusal, Stamp};
 
 pub const DISK_SERVICE_PORT: u16 = 7448;
+pub const BULK_TRANSFER_PORT: u16 = 7450;
+
+#[must_use]
+pub fn port_for(path: &str) -> u16 {
+    if path == paths::WHOLE_EXTENT || path == paths::FETCH { BULK_TRANSFER_PORT } else { DISK_SERVICE_PORT }
+}
 pub const REQUEST_HEADER: &str = "x-amafu-extent-request";
 pub const VERSION_HEADER: &str = "x-amafu-extent-version";
 
