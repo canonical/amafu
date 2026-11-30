@@ -225,10 +225,11 @@ pub async fn write_placement(
         put_index(store, backend, generation, wanted).await?;
         return Ok(());
     }
+    let mut current_index = previous.index.specification.clone();
     let adds_disks = wanted.disks.keys().any(|disk| !previous.specification.disks.contains_key(disk));
     if adds_disks && is_sharded {
-        let widened = disks_of_both(&previous.index.specification, &wanted);
-        generation = put_index(store, backend, generation, widened).await?.metadata.generation;
+        current_index = disks_of_both(&previous.index.specification, &wanted);
+        generation = put_index(store, backend, generation, current_index.clone()).await?.metadata.generation;
     }
     let final_index = if should_shard {
         let (index, shards) = wanted.split_into_shards(backend);
@@ -238,7 +239,9 @@ pub async fn write_placement(
         wanted
     };
     let shard_count = final_index.shards;
-    put_index(store, backend, generation, final_index).await?;
+    if final_index != current_index {
+        put_index(store, backend, generation, final_index).await?;
+    }
     remove_shards_from(store, backend, shard_count).await
 }
 

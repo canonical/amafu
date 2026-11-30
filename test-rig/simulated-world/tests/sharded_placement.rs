@@ -82,6 +82,7 @@ mod sharded_placement {
         block_on(write_placement(&store, &backend(), &sharded, changed.clone(), true)).unwrap();
         let after = block_on(read_placement(&store, &backend())).unwrap().unwrap();
         let generations: Vec<u64> = after.shards.iter().map(|shard| shard.metadata.generation).collect();
+        assert_eq!(after.generation(), sharded.generation());
         assert_eq!(generations[0], before[0]);
         assert_eq!(generations[2], before[2]);
         assert_ne!(generations[1], before[1]);
