@@ -28,6 +28,7 @@ pub type Answer<T> = Result<T, Refusal>;
 const ADOPTION_ATTEMPTS: u32 = 15;
 const ADOPTION_PAUSE: Duration = Duration::from_millis(200);
 const RECOVERY_WARNING_INTERVAL: Duration = Duration::from_secs(60);
+const MISSED_PINGS_TO_REPORT: u32 = 2;
 
 type Placement = Arc<StoragePlacementSpecification>;
 
@@ -57,6 +58,7 @@ pub struct DiskService {
     gates: Gates<u32>,
     last_recovery_warning: Mutex<Option<Instant>>,
     unreachable_peers: Mutex<BTreeSet<DiskId>>,
+    missed_pings: Mutex<BTreeMap<DiskId, u32>>,
 }
 
 impl DiskService {
@@ -79,6 +81,7 @@ impl DiskService {
             gates: Gates::default(),
             last_recovery_warning: Mutex::default(),
             unreachable_peers: Mutex::default(),
+            missed_pings: Mutex::default(),
         }
     }
 
@@ -322,22 +325,33 @@ impl DiskService {
         Ok(())
     }
 
-    pub async fn probe_peers(&self) {
+    pub async fn probe_peers(&self) -> bool {
         let Some((placement, _)) = self.placement.current() else {
-            return;
+            return false;
         };
         let peers = placement.disks.keys().copied().filter(|disk| *disk != self.me);
         let probes = peers.map(|peer| async move {
             let answered = self.peers.ping(peer, &Ping { sender: self.me }).await;
             (peer, matches!(answered, Ok(Outcome::Done)))
         });
-        let unreachable = join_all(probes)
-            .await
-            .into_iter()
-            .filter(|(_, answered)| !answered)
-            .map(|(peer, _)| peer)
-            .collect();
-        *self.unreachable_peers.lock().unwrap_or_else(PoisonError::into_inner) = unreachable;
+        let answers = join_all(probes).await;
+        let unreachable: BTreeSet<DiskId> = {
+            let mut missed = self.missed_pings.lock().unwrap_or_else(PoisonError::into_inner);
+            missed.retain(|peer, _| answers.iter().any(|(probed, _)| probed == peer));
+            for (peer, answered) in &answers {
+                let count = missed.entry(*peer).or_default();
+                *count = if *answered { 0 } else { count.saturating_add(1) };
+            }
+            missed
+                .iter()
+                .filter(|(_, count)| **count >= MISSED_PINGS_TO_REPORT)
+                .map(|(peer, _)| *peer)
+                .collect()
+        };
+        let mut reported = self.unreachable_peers.lock().unwrap_or_else(PoisonError::into_inner);
+        let is_changed = *reported != unreachable;
+        *reported = unreachable;
+        is_changed
     }
 
     #[must_use]

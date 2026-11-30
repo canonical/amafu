@@ -21,7 +21,7 @@ const DISCOVERY_INTERVAL: Duration = Duration::from_secs(5);
 const PLACEMENT_REFRESH: Duration = Duration::from_secs(1);
 const DUTIES_INTERVAL: Duration = Duration::from_secs(2);
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(3);
-const PROBE_INTERVAL: Duration = Duration::from_secs(3);
+const PROBE_INTERVAL: Duration = Duration::from_secs(1);
 const SCRUB_PAUSE: Duration = Duration::from_millis(200);
 
 struct ClaimedDisk {
@@ -149,16 +149,20 @@ async fn heartbeat(service: &DiskService, store: &dyn Store, device: &ObjectName
 async fn perform_duties(service: Arc<DiskService>, store: Arc<dyn Store>, device: ObjectName) {
     tokio::join!(
         keep_beating(&service, store.as_ref(), &device),
-        keep_probing(&service),
+        keep_probing(&service, store.as_ref(), &device),
         look_after(&service)
     );
 }
 
-async fn keep_probing(service: &DiskService) {
+async fn keep_probing(service: &DiskService, store: &dyn Store, device: &ObjectName) {
     let mut probes = tokio::time::interval(PROBE_INTERVAL);
     loop {
         probes.tick().await;
-        service.probe_peers().await;
+        if service.probe_peers().await
+            && let Err(error) = heartbeat(service, store, device).await
+        {
+            tracing::debug!(%error, %device, "a change in reachable peers was not recorded yet");
+        }
     }
 }
 

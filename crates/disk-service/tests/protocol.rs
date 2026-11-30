@@ -410,13 +410,15 @@ mod protocol {
     }
 
     #[tokio::test]
-    async fn a_disk_reports_the_peers_it_cannot_reach() {
+    async fn a_disk_reports_a_peer_after_it_misses_two_pings_in_a_row() {
         let cluster = Cluster::of_three().await;
         cluster.take_down(disk(3));
-        cluster.service(disk(1)).probe_peers().await;
+        assert!(!cluster.service(disk(1)).probe_peers().await);
+        assert!(cluster.service(disk(1)).unreachable_peers().is_empty());
+        assert!(cluster.service(disk(1)).probe_peers().await);
         assert_eq!(cluster.service(disk(1)).unreachable_peers(), BTreeSet::from([disk(3)]));
         cluster.bring_back(disk(3));
-        cluster.service(disk(1)).probe_peers().await;
+        assert!(cluster.service(disk(1)).probe_peers().await);
         assert!(cluster.service(disk(1)).unreachable_peers().is_empty());
     }
 
