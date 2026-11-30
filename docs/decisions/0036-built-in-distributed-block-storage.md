@@ -267,9 +267,8 @@ Each step is a set of small commits and leaves the cluster working.
 - **Compute-only nodes** report their disks and serve extents. They may change a placement only to promote a
   recovered copy in a group whose primary is one of their own disks: every changed group must be exactly one
   recovering member becoming active at the next epoch, and nothing else in the object may change.
-- **The volume device process** runs in its own cgroup (2 CPUs, 1 GiB, 1024 tasks), may write only to `/dev` and its
-  state directory, and runs under the same forbidden-system-call filter as Cloud Hypervisor, with internet sockets
-  allowed. It keeps io_uring, which ublk needs.
+- **The volume device process is not sandboxed yet.** A first attempt (cgroup, Landlock and the forbidden-system-call
+  filter) stopped the device from starting on 26.11.60 and was reverted; it needs testing on a node before it returns.
 
 ### Failures tested on the lab (26.11.53, three nodes, copies=3)
 
