@@ -4,7 +4,7 @@ use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use amafu_api::server::{crypto_provider, parse_certificates};
-use amafu_blockstore::protocol::{REQUEST_HEADER, paths, port_for};
+use amafu_blockstore::protocol::{DISK_SERVICE_PORT, REQUEST_HEADER, paths, port_for};
 use amafu_domain::NodeName;
 use amafu_domain::kinds::block_device::DiskId;
 use bytes::Bytes;
@@ -106,16 +106,26 @@ impl StorageTransport {
         body: Bytes,
     ) -> Result<Reply, PeerError> {
         let client = self.client_for(node, address)?;
-        let url = format!("https://{node}:{}{path}", port_for(path));
-        let mut call = client
-            .post(url)
-            .header(REQUEST_HEADER, serde_json::to_string(request).map_err(invalid)?)
-            .timeout(timeout_for(path))
-            .body(body);
-        if let Some(disk) = disk {
-            call = call.header(DISK_HEADER, disk.to_string());
+        let header = serde_json::to_string(request).map_err(invalid)?;
+        let call = |port: u16, body: Bytes| {
+            let mut call = client
+                .post(format!("https://{node}:{port}{path}"))
+                .header(REQUEST_HEADER, header.clone())
+                .timeout(timeout_for(path))
+                .body(body);
+            if let Some(disk) = disk {
+                call = call.header(DISK_HEADER, disk.to_string());
+            }
+            call.send()
+        };
+        let port = port_for(path);
+        let response = match call(port, body.clone()).await {
+            Err(error) if error.is_connect() && port != DISK_SERVICE_PORT => {
+                call(DISK_SERVICE_PORT, body).await
+            }
+            sent => sent,
         }
-        let response = call.send().await.map_err(|error| PeerError(format!("{node}: {error}")))?;
+        .map_err(|error| PeerError(format!("{node}: {error}")))?;
         let status = response.status();
         let headers = response.headers().clone();
         let body = response.bytes().await.map_err(invalid)?;
