@@ -4,7 +4,10 @@ use std::time::Duration;
 use amafu_boot_slots::EspLayout;
 use amafu_boot_slots::layout::booted_slot;
 use amafu_system::boot_media::{BOOT_PARTITION_NAME, DATA_PARTITION_NAME, find_partition};
-use amafu_system::early_boot::{expose_boot_slot, mount_boot_partition, mount_data_partition, set_hostname};
+use amafu_system::early_boot::{
+    BOOT_PARTITION_CHECKER, BootPartitionCheck, check_boot_partition, expose_boot_slot, mount_boot_partition,
+    mount_data_partition, set_hostname,
+};
 use amafu_system::files::read_into_page_cache;
 use amafu_system::modules::load_listed_modules;
 use amafu_system::mount_essential_filesystems;
@@ -83,6 +86,13 @@ pub async fn early_boot() -> anyhow::Result<(NodeConfiguration, ModuleLoading)> 
     mount_essential_filesystems()?;
     load_listed_modules(Path::new(MODULES_DIRECTORY), Path::new(EARLY_MODULE_LIST))?;
     let boot_partition = wait_for_partition(BOOT_PARTITION_NAME).await?;
+    match check_boot_partition(Path::new(BOOT_PARTITION_CHECKER), &boot_partition) {
+        BootPartitionCheck::Clean => {}
+        BootPartitionCheck::Repaired => tracing::warn!("the boot partition had errors and was repaired"),
+        BootPartitionCheck::Unrepaired { reason } => {
+            tracing::error!(%reason, "the boot partition could not be checked or repaired; mounting it anyway");
+        }
+    }
     mount_boot_partition(&boot_partition, Path::new(ESP_MOUNT))?;
     let slot = booted_slot(&std::fs::read_to_string(KERNEL_COMMAND_LINE)?);
     expose_boot_slot(&EspLayout::new(ESP_MOUNT).slot_directory(slot), Path::new(BOOTED_SLOT_MOUNT))?;

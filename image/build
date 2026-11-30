@@ -9,6 +9,7 @@ readonly variant="${1:-}"
 readonly firmware_release="ch-97eeb7b09"
 readonly firmware_sha256="dc2fc8f0e43b96712d9fccc52a3a590769606412b3e1bc911d217addd3bef624"
 readonly node_tools=(/usr/sbin/nft /usr/bin/mkfs.erofs)
+readonly early_boot_tools=(/usr/sbin/fsck.fat)
 readonly guest_kernel_version="6.18.60"
 readonly guest_kernel_sha256="3c2f44ef6acc021a7ad444d9a2e6ec1ef488ff09368793d0004a6080f69d621e"
 readonly guest_kernel_configuration="${image_directory}/container-kernel.config"
@@ -41,9 +42,9 @@ build_binaries() {
 }
 
 check_node_tools() {
-    for tool in "${node_tools[@]}"; do
+    for tool in "${node_tools[@]}" "${early_boot_tools[@]}"; do
         if [[ ! -x "${tool}" ]]; then
-            echo "${tool} is missing; install nftables and erofs-utils" >&2
+            echo "${tool} is missing; install nftables, erofs-utils and dosfstools" >&2
             exit 1
         fi
     done
@@ -194,6 +195,10 @@ stage_root() {
     install -m 0755 "${binary}" "${staging}/usr/bin/amafu-node"
     ln -s usr/bin/amafu-node "${staging}/init"
     stage_libraries "${binary}" "${staging}"
+    for tool in "${early_boot_tools[@]}"; do
+        install -m 0755 "${tool}" "${staging}/usr/bin/$(basename "${tool}")"
+        stage_libraries "${tool}" "${staging}"
+    done
     stage_modules "${image_directory}/early-modules" "${staging}" early-load-order
     stage_modules "${image_directory}/modules" "${staging}" load-order "${boot_staging}/modules"
     stage_modules "${image_directory}/watchdog-modules" "${staging}" watchdog-load-order "${boot_staging}/modules"

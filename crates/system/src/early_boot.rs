@@ -121,6 +121,38 @@ pub fn mount_data_partition(device: &Path, target: &Path) -> Result<(), EarlyBoo
         .map_err(mount_failure(target))
 }
 
+pub const BOOT_PARTITION_CHECKER: &str = "/usr/bin/fsck.fat";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BootPartitionCheck {
+    Clean,
+    Repaired,
+    Unrepaired { reason: String },
+}
+
+#[must_use]
+pub fn check_outcome(exit_code: Option<i32>, output: &str) -> BootPartitionCheck {
+    match exit_code {
+        Some(0) => BootPartitionCheck::Clean,
+        Some(1) => BootPartitionCheck::Repaired,
+        Some(code) => {
+            BootPartitionCheck::Unrepaired { reason: format!("the checker ended with {code}: {output}") }
+        }
+        None => BootPartitionCheck::Unrepaired { reason: String::from("the checker was killed") },
+    }
+}
+
+#[must_use]
+pub fn check_boot_partition(checker: &Path, device: &Path) -> BootPartitionCheck {
+    match std::process::Command::new(checker).arg("-a").arg("-w").arg(device).output() {
+        Ok(output) => {
+            let text = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+            check_outcome(output.status.code(), &text)
+        }
+        Err(error) => BootPartitionCheck::Unrepaired { reason: format!("the checker cannot run: {error}") },
+    }
+}
+
 pub fn mount_boot_partition(device: &Path, target: &Path) -> Result<(), EarlyBootError> {
     create_directory(target)?;
     mount(device, target, "vfat", RESTRICTED, Some(c"fmask=0022,dmask=0022")).map_err(mount_failure(target))
@@ -136,4 +168,17 @@ pub fn expose_boot_slot(slot_directory: &Path, target: &Path) -> Result<(), Earl
 
 pub fn set_hostname(name: &str) -> Result<(), EarlyBootError> {
     rustix::system::sethostname(name.as_bytes()).map_err(|error| EarlyBootError::Hostname(error.into()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_boot_partition_check_reports_what_it_did() {
+        assert_eq!(check_outcome(Some(0), ""), BootPartitionCheck::Clean);
+        assert_eq!(check_outcome(Some(1), "fixed"), BootPartitionCheck::Repaired);
+        assert!(matches!(check_outcome(Some(4), "bad"), BootPartitionCheck::Unrepaired { .. }));
+        assert!(matches!(check_outcome(None, ""), BootPartitionCheck::Unrepaired { .. }));
+    }
 }
