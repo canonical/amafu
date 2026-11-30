@@ -2,15 +2,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use amafu_blockstore::rules::PLACEMENT_LEASE;
-use amafu_domain::kinds::storage_placement::{
-    GroupHealth, Revocation, StoragePlacement, StoragePlacementSpecification,
-};
+use amafu_domain::kinds::storage_placement::{GroupHealth, Revocation, StoragePlacementSpecification};
 use amafu_domain::kinds::volume::ProvisionedVolume;
-use amafu_domain::{Change, NodeName, Object, ObjectName, ObjectReference};
-use amafu_interfaces::objects::{apply, get};
-use amafu_interfaces::{
-    ActionError, AttachTarget, Consistency, FencedNode, StorageProvider, Store, VolumeRequest,
-};
+use amafu_domain::{NodeName, ObjectName};
+use amafu_interfaces::placements::{StoredPlacement, read_placement, write_placement};
+use amafu_interfaces::{ActionError, AttachTarget, FencedNode, StorageProvider, Store, VolumeRequest};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
@@ -41,16 +37,10 @@ impl DistributedProvider {
         Self { backend, node, store, transport }
     }
 
-    fn reference(&self) -> ObjectReference {
-        ObjectReference::of::<StoragePlacement>(None, self.backend.clone())
-    }
-
-    async fn placement(&self) -> Result<Object<StoragePlacement>, ActionError> {
-        get::<StoragePlacement>(self.store.as_ref(), &self.reference(), Consistency::Linearizable)
-            .await?
-            .ok_or_else(|| {
-                failure(format!("{} is waiting for claimed disks in enough failure domains", self.backend))
-            })
+    async fn placement(&self) -> Result<StoredPlacement, ActionError> {
+        read_placement(self.store.as_ref(), &self.backend).await?.ok_or_else(|| {
+            failure(format!("{} is waiting for claimed disks in enough failure domains", self.backend))
+        })
     }
 
     async fn change_revocations(
@@ -63,11 +53,8 @@ impl DistributedProvider {
         if specification == placement.specification {
             return Ok(());
         }
-        let change = Change::UpdateSpecification {
-            expected_generation: Some(placement.metadata.generation),
-            specification,
-        };
-        apply::<StoragePlacement>(self.store.as_ref(), &self.reference(), change).await?;
+        let is_sharded = placement.index.specification.shards > 0;
+        write_placement(self.store.as_ref(), &self.backend, &placement, specification, is_sharded).await?;
         Ok(())
     }
 

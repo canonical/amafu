@@ -222,6 +222,7 @@ mod distributed_admission {
             disks: BTreeMap::new(),
             groups: Vec::new(),
             revoked_nodes: BTreeMap::new(),
+            shards: 0,
         };
         let refused = client
             .create::<StoragePlacement>(&ObjectName::new("pool").unwrap(), &placement)

@@ -32,6 +32,81 @@ pub struct StoragePlacementSpecification {
     pub groups: Vec<PlacementGroup>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub revoked_nodes: BTreeMap<NodeName, Revocation>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub shards: u32,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_zero(value: &u32) -> bool {
+    *value == 0
+}
+
+pub const GROUPS_PER_SHARD: usize = 64;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoragePlacementShard;
+
+impl Resource for StoragePlacementShard {
+    const KIND: &'static str = "StoragePlacementShard";
+    const PLURAL_NAME: &'static str = "storage-placement-shards";
+    const VERSION: u32 = 1;
+    const SCOPE: Scope = Scope::Cluster;
+    const CLUSTER_POLICY: ClusterPolicy = ClusterPolicy::ManagedByNodes;
+    type Specification = PlacementShardSpecification;
+    type Status = StoragePlacementStatus;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlacementShardSpecification {
+    pub backend: ObjectName,
+    pub first_group: u32,
+    pub groups: Vec<PlacementGroup>,
+}
+
+impl Validate for PlacementShardSpecification {
+    fn validate(&self) -> Result<(), ValidationError> {
+        let mut error = ValidationError::new();
+        error.check(self.groups.len() <= GROUPS_PER_SHARD, "specification.groups", "holds at most 64 groups");
+        error.into_result()
+    }
+}
+
+#[must_use]
+pub fn shard_name(backend: &ObjectName, index: u32) -> String {
+    format!("{backend}-shard-{index}")
+}
+
+impl StoragePlacementSpecification {
+    #[must_use]
+    pub fn split_into_shards(&self, backend: &ObjectName) -> (Self, Vec<PlacementShardSpecification>) {
+        let shards: Vec<PlacementShardSpecification> = self
+            .groups
+            .chunks(GROUPS_PER_SHARD)
+            .zip(0_u32..)
+            .map(|(groups, index)| PlacementShardSpecification {
+                backend: backend.clone(),
+                first_group: index * u32::try_from(GROUPS_PER_SHARD).unwrap_or(u32::MAX),
+                groups: groups.to_vec(),
+            })
+            .collect();
+        let index = Self {
+            groups: Vec::new(),
+            shards: u32::try_from(shards.len()).unwrap_or(u32::MAX),
+            ..self.clone()
+        };
+        (index, shards)
+    }
+
+    #[must_use]
+    pub fn assembled(&self, shards: &[PlacementShardSpecification]) -> Self {
+        if self.shards == 0 {
+            return self.clone();
+        }
+        let mut ordered: Vec<&PlacementShardSpecification> = shards.iter().collect();
+        ordered.sort_by_key(|shard| shard.first_group);
+        Self { groups: ordered.into_iter().flat_map(|shard| shard.groups.clone()).collect(), ..self.clone() }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -170,6 +245,32 @@ mod tests {
 
     fn disk(number: u128) -> DiskId {
         DiskId(uuid::Uuid::from_u128(number))
+    }
+
+    #[test]
+    fn a_placement_splits_into_shards_and_assembles_back() {
+        let groups: Vec<PlacementGroup> =
+            (0..150_u64).map(|epoch| PlacementGroup { epoch, members: Vec::new() }).collect();
+        let placement = StoragePlacementSpecification {
+            durability: Durability::default(),
+            disks: BTreeMap::new(),
+            groups,
+            revoked_nodes: BTreeMap::new(),
+            shards: 0,
+        };
+        let backend = ObjectName::new("pool").unwrap();
+        let (index, shards) = placement.split_into_shards(&backend);
+        assert_eq!(index.shards, 3);
+        assert_eq!(index.groups, Vec::new());
+        assert_eq!(shards.iter().map(|shard| shard.groups.len()).collect::<Vec<_>>(), [64, 64, 22]);
+        assert_eq!(shards[2].first_group, 128);
+        let mut shuffled = shards.clone();
+        shuffled.reverse();
+        assert_eq!(
+            index.assembled(&shuffled),
+            StoragePlacementSpecification { shards: 3, ..placement.clone() }
+        );
+        assert_eq!(placement.assembled(&[]), placement);
     }
 
     fn group(roles: &[MemberRole]) -> PlacementGroup {

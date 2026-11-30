@@ -20,6 +20,7 @@ pub mod node_image;
 pub mod node_inspection;
 pub mod node_lease;
 pub mod objects;
+pub mod placements;
 pub mod provisioning;
 pub mod storage;
 pub mod store;

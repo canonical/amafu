@@ -182,6 +182,7 @@ mod protocol {
                 disks,
                 groups: (0..GROUPS).map(|_| membership::initial(&members)).collect(),
                 revoked_nodes: BTreeMap::new(),
+                shards: 0,
             });
             let mut files = Vec::new();
             let mut caches = Vec::new();

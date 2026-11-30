@@ -9,14 +9,17 @@ use amafu_blockstore::membership::{self, GroupView};
 use amafu_blockstore::placement::{Candidate, failure_domains, place};
 use amafu_blockstore::protocol::DISK_SERVICE_PORT;
 use amafu_domain::durability::Durability;
+use amafu_domain::features::Feature;
 use amafu_domain::kinds::block_device::{BlockDevice, DeviceState, DiskId};
+use amafu_domain::kinds::cluster_version::{ClusterVersion, cluster_version_name};
 use amafu_domain::kinds::node::Node;
 use amafu_domain::kinds::storage_backend::{DistributedStatus, StorageBackend, StorageProviderSpecification};
 use amafu_domain::kinds::storage_placement::{
-    MemberRole, PlacedDisk, StoragePlacement, StoragePlacementSpecification,
+    MemberRole, PlacedDisk, StoragePlacement, StoragePlacementShard, StoragePlacementSpecification,
 };
 use amafu_domain::{Change, Object, ObjectId, ObjectName, ObjectReference};
-use amafu_interfaces::objects::{apply, get, list, remove};
+use amafu_interfaces::objects::{apply, get, list};
+use amafu_interfaces::placements::{create_placement, read_placement, remove_placement, write_placement};
 use amafu_interfaces::{ActionError, Clock, Consistency, Store};
 use amafu_reconciler::{Controller, KeyMapping, WatchedKind};
 use time::OffsetDateTime;
@@ -34,13 +37,14 @@ pub struct PlacementObservation {
     pub devices: Vec<Object<BlockDevice>>,
     pub nodes: Vec<Object<Node>>,
     pub placement: Option<Object<StoragePlacement>>,
+    pub should_shard: bool,
     pub now: OffsetDateTime,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PlacementAction {
-    Create(StoragePlacementSpecification),
-    Update { generation: u64, specification: StoragePlacementSpecification },
+    Create { specification: StoragePlacementSpecification, should_shard: bool },
+    Update { generation: u64, specification: StoragePlacementSpecification, should_shard: bool },
     ReportCapacity { observed_generation: u64, status: DistributedStatus },
     Remove,
 }
@@ -167,6 +171,7 @@ fn initial_placement(
             .map(|group| membership::initial(&place(group, &candidates, durability.pieces())))
             .collect(),
         revoked_nodes: BTreeMap::new(),
+        shards: 0,
     })
 }
 
@@ -255,17 +260,22 @@ pub fn plan_placement(observation: &PlacementObservation) -> Vec<PlacementAction
     let wanted = match &observation.placement {
         None => match initial_placement(groups, durability, &states) {
             Some(specification) => {
-                actions.push(PlacementAction::Create(specification.clone()));
+                actions.push(PlacementAction::Create {
+                    specification: specification.clone(),
+                    should_shard: observation.should_shard,
+                });
                 specification
             }
             None => return actions,
         },
         Some(current) => {
             let specification = next_placement(&current.specification, durability, &states);
-            if specification != current.specification {
+            let is_sharded = current.specification.shards > 0;
+            if specification != current.specification || is_sharded != observation.should_shard {
                 actions.push(PlacementAction::Update {
                     generation: current.metadata.generation,
                     specification: specification.clone(),
+                    should_shard: observation.should_shard,
                 });
             }
             specification
@@ -292,8 +302,11 @@ impl StoragePlacementController {
         Self { store, clock }
     }
 
-    fn placement_reference(backend: &ObjectReference) -> ObjectReference {
-        ObjectReference::of::<StoragePlacement>(None, backend.name.clone())
+    async fn is_sharding_enabled(&self) -> Result<bool, ActionError> {
+        let reference = ObjectReference::of::<ClusterVersion>(None, cluster_version_name());
+        let version =
+            get::<ClusterVersion>(self.store.as_ref(), &reference, Consistency::Linearizable).await?;
+        Ok(version.is_some_and(|version| Feature::ShardedPlacement.is_enabled(&version.specification)))
     }
 }
 
@@ -310,6 +323,7 @@ impl Controller for StoragePlacementController {
         },
         WatchedKind { kind: "BlockDevice", mapping: KeyMapping::EveryKey },
         WatchedKind { kind: "Node", mapping: KeyMapping::EveryKey },
+        WatchedKind { kind: "ClusterVersion", mapping: KeyMapping::EveryKey },
     ];
 
     async fn discover_keys(&self) -> Result<Vec<ObjectReference>, ActionError> {
@@ -324,6 +338,9 @@ impl Controller for StoragePlacementController {
         for placement in list::<StoragePlacement>(store, None, Consistency::Linearizable).await? {
             keys.insert(ObjectReference::of::<StorageBackend>(None, placement.metadata.name.clone()));
         }
+        for shard in list::<StoragePlacementShard>(store, None, Consistency::Linearizable).await? {
+            keys.insert(ObjectReference::of::<StorageBackend>(None, shard.specification.backend.clone()));
+        }
         Ok(keys.into_iter().collect())
     }
 
@@ -333,12 +350,14 @@ impl Controller for StoragePlacementController {
             backend: get::<StorageBackend>(store, key, Consistency::Linearizable).await?,
             devices: list::<BlockDevice>(store, None, Consistency::Linearizable).await?,
             nodes: list::<Node>(store, None, Consistency::Linearizable).await?,
-            placement: get::<StoragePlacement>(
-                store,
-                &Self::placement_reference(key),
-                Consistency::Linearizable,
-            )
-            .await?,
+            placement: read_placement(store, &key.name).await?.map(|stored| Object {
+                specification: StoragePlacementSpecification {
+                    shards: stored.index.specification.shards,
+                    ..stored.specification
+                },
+                ..stored.index
+            }),
+            should_shard: self.is_sharding_enabled().await?,
             now: self.clock.now(),
         })
     }
@@ -349,23 +368,18 @@ impl Controller for StoragePlacementController {
 
     async fn apply(&self, key: &ObjectReference, action: PlacementAction) -> Result<(), ActionError> {
         let store = self.store.as_ref();
-        let reference = Self::placement_reference(key);
         match action {
-            PlacementAction::Create(specification) => {
-                let change = Change::Create {
-                    id: ObjectId::from_uuid(uuid::Uuid::new_v4()),
-                    name: key.name.clone(),
-                    project: None,
-                    labels: BTreeMap::new(),
-                    specification,
-                };
-                apply::<StoragePlacement>(store, &reference, change).await?;
+            PlacementAction::Create { specification, should_shard } => {
+                let id = ObjectId::from_uuid(uuid::Uuid::new_v4());
+                create_placement(store, &key.name, id, specification, should_shard).await?;
                 tracing::info!(backend = %key.name, "the distributed backend has its first placement");
             }
-            PlacementAction::Update { generation, specification } => {
-                let change =
-                    Change::UpdateSpecification { expected_generation: Some(generation), specification };
-                apply::<StoragePlacement>(store, &reference, change).await?;
+            PlacementAction::Update { generation, specification, should_shard } => {
+                let stored = read_placement(store, &key.name)
+                    .await?
+                    .filter(|stored| stored.generation() == generation)
+                    .ok_or_else(|| ActionError::retryable("the placement changed while it was planned"))?;
+                write_placement(store, &key.name, &stored, specification, should_shard).await?;
             }
             PlacementAction::ReportCapacity { observed_generation, status } => {
                 if let Some(backend) = get::<StorageBackend>(store, key, Consistency::Linearizable).await? {
@@ -377,7 +391,7 @@ impl Controller for StoragePlacementController {
                         .await?;
                 }
             }
-            PlacementAction::Remove => remove::<StoragePlacement>(store, &reference).await?,
+            PlacementAction::Remove => remove_placement(store, &key.name).await?,
         }
         Ok(())
     }
@@ -393,7 +407,8 @@ mod tests {
     use amafu_domain::kinds::block_device::{BlockDeviceSpecification, BlockDeviceStatus};
     use amafu_domain::kinds::node::{NodeSpecification, NodeStatus};
     use amafu_domain::kinds::storage_backend::{
-        MOST_PLACEMENT_GROUPS, StorageBackendSpecification, StorageBackendStatus,
+        MOST_PLACEMENT_GROUPS, MOST_UNSHARDED_PLACEMENT_GROUPS, StorageBackendSpecification,
+        StorageBackendStatus,
     };
     use amafu_domain::kinds::storage_placement::GroupHealth;
 
@@ -465,12 +480,14 @@ mod tests {
             devices,
             nodes: (1..=3).map(node).collect(),
             placement,
+            should_shard: false,
             now: now(),
         }
     }
 
     fn created(observation: &PlacementObservation) -> Object<StoragePlacement> {
-        let Some(PlacementAction::Create(specification)) = plan_placement(observation).into_iter().next()
+        let Some(PlacementAction::Create { specification, .. }) =
+            plan_placement(observation).into_iter().next()
         else {
             panic!("the placement must be created");
         };
@@ -483,6 +500,24 @@ mod tests {
 
     fn fresh() -> Duration {
         Duration::from_secs(1)
+    }
+
+    #[test]
+    fn a_placement_moves_into_shards_once_sharding_is_enabled_and_stays_there() {
+        let devices = || vec![device(1, fresh()), device(2, fresh()), device(3, fresh())];
+        let placement = created(&observation(devices(), None));
+        let enabled =
+            PlacementObservation { should_shard: true, ..observation(devices(), Some(placement.clone())) };
+        assert!(matches!(
+            plan_placement(&enabled).as_slice(),
+            [PlacementAction::Update { should_shard: true, .. }, ..]
+        ));
+        let mut sharded = placement;
+        sharded.specification.shards = 2;
+        let settled = PlacementObservation { should_shard: true, ..observation(devices(), Some(sharded)) };
+        assert!(
+            !plan_placement(&settled).iter().any(|action| matches!(action, PlacementAction::Update { .. }))
+        );
     }
 
     #[test]
@@ -622,15 +657,25 @@ mod tests {
     }
 
     #[test]
-    fn the_largest_placement_a_backend_may_ask_for_fits_in_one_store_object() {
-        let mut largest = observation(vec![device(1, fresh()), device(2, fresh()), device(3, fresh())], None);
-        if let Some(StorageProviderSpecification::Distributed { placement_groups, .. }) =
-            largest.backend.as_mut().map(|backend| &mut backend.specification.provider)
-        {
-            *placement_groups = MOST_PLACEMENT_GROUPS;
+    fn the_largest_placement_a_backend_may_ask_for_fits_in_store_objects() {
+        let with_groups = |groups| {
+            let mut largest =
+                observation(vec![device(1, fresh()), device(2, fresh()), device(3, fresh())], None);
+            if let Some(StorageProviderSpecification::Distributed { placement_groups, .. }) =
+                largest.backend.as_mut().map(|backend| &mut backend.specification.provider)
+            {
+                *placement_groups = groups;
+            }
+            created(&largest)
+        };
+        let unsharded = with_groups(MOST_UNSHARDED_PLACEMENT_GROUPS);
+        assert_eq!(unsharded.specification.groups.len(), MOST_UNSHARDED_PLACEMENT_GROUPS as usize);
+        assert!(serde_json::to_vec(&unsharded).unwrap().len() < amafu_interfaces::MAX_OBJECT_BYTES);
+        let largest = with_groups(MOST_PLACEMENT_GROUPS);
+        let (index, shards) = largest.specification.split_into_shards(&largest.metadata.name);
+        assert!(serde_json::to_vec(&index).unwrap().len() < amafu_interfaces::MAX_OBJECT_BYTES);
+        for shard in shards {
+            assert!(serde_json::to_vec(&shard).unwrap().len() < amafu_interfaces::MAX_OBJECT_BYTES);
         }
-        let placement = created(&largest);
-        assert_eq!(placement.specification.groups.len(), MOST_PLACEMENT_GROUPS as usize);
-        assert!(serde_json::to_vec(&placement).unwrap().len() < amafu_interfaces::MAX_OBJECT_BYTES);
     }
 }

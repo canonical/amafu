@@ -121,6 +121,7 @@ mod tests {
             disks: BTreeMap::new(),
             groups: vec![PlacementGroup { epoch: 7, members: members.to_vec() }],
             revoked_nodes: BTreeMap::new(),
+            shards: 0,
         }
     }
 

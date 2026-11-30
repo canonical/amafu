@@ -64,7 +64,8 @@ pub enum StorageProviderSpecification {
 
 pub const DEFAULT_PLACEMENT_GROUPS: u32 = 128;
 const FEWEST_PLACEMENT_GROUPS: u32 = 16;
-pub const MOST_PLACEMENT_GROUPS: u32 = 1024;
+pub const MOST_UNSHARDED_PLACEMENT_GROUPS: u32 = 1024;
+pub const MOST_PLACEMENT_GROUPS: u32 = 16384;
 
 fn default_placement_groups() -> u32 {
     DEFAULT_PLACEMENT_GROUPS
@@ -93,7 +94,7 @@ fn check_distributed(
         placement_groups.is_power_of_two()
             && (FEWEST_PLACEMENT_GROUPS..=MOST_PLACEMENT_GROUPS).contains(&placement_groups),
         "specification.provider.placement_groups",
-        "must be a power of two from 16 to 1024",
+        "must be a power of two from 16 to 16384",
     );
 }
 

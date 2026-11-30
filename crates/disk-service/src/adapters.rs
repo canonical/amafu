@@ -3,11 +3,11 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use amafu_api::node_identity::{NodeAuthenticator, PeerCertificate};
+use amafu_domain::ObjectName;
 use amafu_domain::kinds::node::NodeRole;
-use amafu_domain::kinds::storage_placement::{StoragePlacement, StoragePlacementSpecification};
-use amafu_domain::{Change, ObjectName, ObjectReference};
-use amafu_interfaces::objects::{apply, get};
-use amafu_interfaces::{Consistency, Store};
+use amafu_domain::kinds::storage_placement::StoragePlacementSpecification;
+use amafu_interfaces::Store;
+use amafu_interfaces::placements::{read_placement, write_placement};
 
 use crate::placement::{PlacementSource, Promotion, apply_promotions};
 use crate::server::{Caller, PeerAuthenticator};
@@ -16,42 +16,38 @@ const CALLER_CACHE: Duration = Duration::from_secs(60);
 
 pub struct StorePlacementSource {
     store: Arc<dyn Store>,
-    reference: ObjectReference,
+    backend: ObjectName,
 }
 
 impl StorePlacementSource {
     #[must_use]
     pub fn new(store: Arc<dyn Store>, backend: &ObjectName) -> Self {
-        Self { store, reference: ObjectReference::of::<StoragePlacement>(None, backend.clone()) }
+        Self { store, backend: backend.clone() }
     }
 }
 
 #[async_trait::async_trait]
 impl PlacementSource for StorePlacementSource {
     async fn read(&self) -> Result<StoragePlacementSpecification, String> {
-        get::<StoragePlacement>(self.store.as_ref(), &self.reference, Consistency::Linearizable)
+        read_placement(self.store.as_ref(), &self.backend)
             .await
             .map_err(|error| error.to_string())?
-            .map(|placement| placement.specification)
+            .map(|stored| stored.specification)
             .ok_or_else(|| String::from("the backend has no placement yet"))
     }
 
     async fn promote(&self, promotions: &[Promotion]) -> Result<Vec<Promotion>, String> {
-        let placement =
-            get::<StoragePlacement>(self.store.as_ref(), &self.reference, Consistency::Linearizable)
-                .await
-                .map_err(|error| error.to_string())?
-                .ok_or("the backend has no placement")?;
-        let mut specification = placement.specification.clone();
+        let stored = read_placement(self.store.as_ref(), &self.backend)
+            .await
+            .map_err(|error| error.to_string())?
+            .ok_or("the backend has no placement")?;
+        let mut specification = stored.specification.clone();
         let applied = apply_promotions(&mut specification, promotions);
         if applied.is_empty() {
             return Ok(applied);
         }
-        let change = Change::UpdateSpecification {
-            expected_generation: Some(placement.metadata.generation),
-            specification,
-        };
-        apply::<StoragePlacement>(self.store.as_ref(), &self.reference, change)
+        let is_sharded = stored.index.specification.shards > 0;
+        write_placement(self.store.as_ref(), &self.backend, &stored, specification, is_sharded)
             .await
             .map_err(|error| error.to_string())?;
         Ok(applied)

@@ -5,9 +5,10 @@ use amafu_domain::features::Feature;
 use amafu_domain::kinds::block_device::{BlockDevice, DeviceState};
 use amafu_domain::kinds::node::Node;
 use amafu_domain::kinds::storage_backend::{
-    StorageBackend, StorageBackendSpecification, StorageProviderSpecification,
+    MOST_UNSHARDED_PLACEMENT_GROUPS, StorageBackend, StorageBackendSpecification,
+    StorageProviderSpecification,
 };
-use amafu_domain::kinds::storage_placement::StoragePlacement;
+use amafu_domain::kinds::storage_placement::{StoragePlacement, StoragePlacementShard};
 use amafu_domain::kinds::volume::{Volume, VolumeSpecification};
 use amafu_domain::{ObjectName, ObjectReference, Resource};
 use amafu_interfaces::objects::{get, list};
@@ -18,7 +19,7 @@ use crate::store_admission::Refusal;
 
 pub fn refuse_cluster_managed(reference: &ObjectReference) -> Result<(), Refusal> {
     let kind = reference.kind.as_str();
-    if kind == StoragePlacement::KIND || kind == BlockDevice::KIND {
+    if kind == StoragePlacement::KIND || kind == StoragePlacementShard::KIND || kind == BlockDevice::KIND {
         return Err(Refusal::Owned(format!("{kind} objects are managed by the cluster, not by people")));
     }
     Ok(())
@@ -51,6 +52,30 @@ pub async fn check_volume_source(
         )));
     }
     Ok(())
+}
+
+pub fn check_placement_groups(
+    reference: &ObjectReference,
+    specification: &Value,
+    is_sharding_enabled: bool,
+) -> Result<(), Refusal> {
+    if reference.kind != StorageBackend::KIND || is_sharding_enabled {
+        return Ok(());
+    }
+    let Ok(backend) = serde_json::from_value::<StorageBackendSpecification>(specification.clone()) else {
+        return Ok(());
+    };
+    match backend.provider {
+        StorageProviderSpecification::Distributed { placement_groups, .. }
+            if placement_groups > MOST_UNSHARDED_PLACEMENT_GROUPS =>
+        {
+            Err(Refusal::Unready(format!(
+                "more than {MOST_UNSHARDED_PLACEMENT_GROUPS} placement groups need feature level {}; finalize an upgrade to it first",
+                Feature::ShardedPlacement.introduced_in()
+            )))
+        }
+        _ => Ok(()),
+    }
 }
 
 fn distributed_settings(specification: &Value) -> Option<(Vec<ObjectName>, Durability)> {

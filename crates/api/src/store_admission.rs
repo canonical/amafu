@@ -87,6 +87,8 @@ impl StoreAdmission<'_> {
         let is_enabled = self.is_enabled(Feature::DistributedStorage).await?;
         storage_admission::check_distributed_backend(self.store, reference, specification, is_enabled)
             .await?;
+        let is_sharding_enabled = self.is_enabled(Feature::ShardedPlacement).await?;
+        storage_admission::check_placement_groups(reference, specification, is_sharding_enabled)?;
         storage_admission::check_volume_source(self.store, reference, specification).await
     }
 

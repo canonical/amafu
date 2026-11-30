@@ -83,6 +83,7 @@ mod tests {
                 PlacementGroup { epoch: 2, members: vec![active(1), active(2)] },
             ],
             revoked_nodes: BTreeMap::new(),
+            shards: 0,
         }
     }
 

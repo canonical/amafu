@@ -4,10 +4,10 @@ use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::Duration;
 
-use amafu_domain::kinds::storage_placement::{StoragePlacement, StoragePlacementSpecification};
-use amafu_domain::{NodeName, ObjectName, ObjectReference};
-use amafu_interfaces::objects::get;
-use amafu_interfaces::{ActionError, AttachTarget, Consistency, StorageProtocol, Store, VolumeAttacher};
+use amafu_domain::kinds::storage_placement::StoragePlacementSpecification;
+use amafu_domain::{NodeName, ObjectName};
+use amafu_interfaces::placements::read_placement;
+use amafu_interfaces::{ActionError, AttachTarget, StorageProtocol, Store, VolumeAttacher};
 use uuid::Uuid;
 
 use crate::device::{DeviceState, VOLUME_DEVICE_COMMAND, VolumeDevice};
@@ -72,10 +72,9 @@ impl DistributedAttacher {
 
     async fn placement(&self, backend: &str) -> Result<StoragePlacementSpecification, ActionError> {
         let name = ObjectName::new(backend).map_err(failure)?;
-        let reference = ObjectReference::of::<StoragePlacement>(None, name);
-        get::<StoragePlacement>(self.store.as_ref(), &reference, Consistency::Linearizable)
+        read_placement(self.store.as_ref(), &name)
             .await?
-            .map(|placement| placement.specification)
+            .map(|stored| stored.specification)
             .ok_or_else(|| failure(format!("{backend} has no placement yet")))
     }
 
