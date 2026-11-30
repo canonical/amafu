@@ -16,6 +16,7 @@ const CLUSTER_WIDE_KINDS: &[&str] = &[
     "LxdIdentity",
     "StoragePlacement",
     "StoragePlacementShard",
+    "VolumeKeyring",
 ];
 
 pub const SUBSCRIBED_KINDS: &[&str] = &[
@@ -35,6 +36,7 @@ pub const SUBSCRIBED_KINDS: &[&str] = &[
     "BlockDevice",
     "StoragePlacement",
     "StoragePlacementShard",
+    "VolumeKeyring",
 ];
 
 #[must_use]

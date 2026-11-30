@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 
+use crate::access::ClusterPolicy;
 use crate::name::{NodeName, ObjectName};
 use crate::resource::{Resource, Scope};
 use crate::validation::{Validate, ValidationError};
@@ -28,7 +29,57 @@ pub struct VolumeSpecification {
     pub source_image: Option<ObjectName>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub qos: Option<VolumeQos>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub encrypted: bool,
 }
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+pub const VOLUME_KEYRING_NAME: &str = "volumes";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VolumeKeyring;
+
+impl Resource for VolumeKeyring {
+    const KIND: &'static str = "VolumeKeyring";
+    const PLURAL_NAME: &'static str = "volume-keyrings";
+    const VERSION: u32 = 1;
+    const SCOPE: Scope = Scope::Cluster;
+    const CLUSTER_POLICY: ClusterPolicy = ClusterPolicy::NodeSecret;
+    type Specification = VolumeKeyringSpecification;
+    type Status = VolumeKeyringStatus;
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VolumeKeyringSpecification {
+    pub key_encryption_key_hexadecimal: String,
+}
+
+impl std::fmt::Debug for VolumeKeyringSpecification {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("VolumeKeyringSpecification").finish_non_exhaustive()
+    }
+}
+
+impl Validate for VolumeKeyringSpecification {
+    fn validate(&self) -> Result<(), ValidationError> {
+        let mut error = ValidationError::new();
+        error.check(
+            self.key_encryption_key_hexadecimal.len() == 64
+                && self.key_encryption_key_hexadecimal.chars().all(|digit| digit.is_ascii_hexdigit()),
+            "specification.key_encryption_key_hexadecimal",
+            "must be 32 bytes written as 64 hexadecimal digits",
+        );
+        error.into_result()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct VolumeKeyringStatus {}
 
 pub const DEFAULT_BURST_SECONDS: u32 = 10;
 const LONGEST_BURST_SECONDS: u32 = 3600;
@@ -98,6 +149,8 @@ pub struct ProvisionedVolume {
     pub identifier: String,
     pub size_bytes: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wrapped_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub node: Option<NodeName>,
 }
 
@@ -139,6 +192,7 @@ mod tests {
             backend: ObjectName::new("local").unwrap(),
             source_image: None,
             qos: None,
+            encrypted: false,
         }
     }
 

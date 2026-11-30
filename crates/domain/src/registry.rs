@@ -31,7 +31,7 @@ use crate::kinds::ssh_key::{SshKey, SshKeyGroup};
 use crate::kinds::storage_backend::StorageBackend;
 use crate::kinds::storage_placement::{StoragePlacement, StoragePlacementShard};
 use crate::kinds::vm::Vm;
-use crate::kinds::volume::Volume;
+use crate::kinds::volume::{Volume, VolumeKeyring};
 use crate::name::{ObjectName, ProjectName};
 use crate::object::Object;
 use crate::object_id::ObjectId;
@@ -111,7 +111,7 @@ impl KindDescriptor {
 }
 
 #[must_use]
-pub fn kinds() -> [KindDescriptor; 33] {
+pub fn kinds() -> [KindDescriptor; 34] {
     [
         KindDescriptor::of::<Node>(),
         KindDescriptor::of::<NodeLease>(),
@@ -119,6 +119,7 @@ pub fn kinds() -> [KindDescriptor; 33] {
         KindDescriptor::of::<BlockDevice>(),
         KindDescriptor::of::<StoragePlacement>(),
         KindDescriptor::of::<StoragePlacementShard>(),
+        KindDescriptor::of::<VolumeKeyring>(),
         KindDescriptor::of::<ExternalNetwork>(),
         KindDescriptor::of::<CertificateRevocation>(),
         KindDescriptor::of::<ClusterVersion>(),

@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::client::ExtentClient;
+use crate::encryption::{BlockCipher, VolumeKey};
 use crate::qos::VolumeLimiter;
 use crate::transport::{NodeIdentity, StorageTransport};
 
@@ -44,6 +45,20 @@ pub struct VolumeDevice {
     pub recover_device: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub qos: Option<VolumeQos>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wrapped_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<HandedKey>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct HandedKey(pub String);
+
+impl std::fmt::Debug for HandedKey {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("HandedKey").finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -57,6 +72,8 @@ pub struct DeviceState {
     pub device_id: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub qos: Option<VolumeQos>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wrapped_key: Option<String>,
 }
 
 #[must_use]
@@ -99,6 +116,7 @@ struct Backing {
     runtime: tokio::runtime::Handle,
     volume: Uuid,
     limiter: Arc<VolumeLimiter>,
+    cipher: Option<Arc<BlockCipher>>,
 }
 
 impl Backing {
@@ -121,7 +139,11 @@ impl Backing {
                 let (client, volume) = (Arc::clone(&self.client), self.volume);
                 match self.runtime.spawn(async move { client.read(volume, offset, length).await }).await {
                     Ok(Ok(data)) => {
-                        buffer.as_mut_slice()[..bytes].copy_from_slice(&data);
+                        let read = &mut buffer.as_mut_slice()[..bytes];
+                        read.copy_from_slice(&data);
+                        if let Some(cipher) = &self.cipher {
+                            cipher.decrypt(read, offset);
+                        }
                         answered
                     }
                     Ok(Err(failure)) => {
@@ -133,7 +155,10 @@ impl Backing {
             }
             libublk::sys::UBLK_IO_OP_WRITE => {
                 let (client, volume) = (Arc::clone(&self.client), self.volume);
-                let data = buffer.as_slice()[..bytes].to_vec();
+                let mut data = buffer.as_slice()[..bytes].to_vec();
+                if let Some(cipher) = &self.cipher {
+                    cipher.encrypt(&mut data, offset);
+                }
                 match self.runtime.spawn(async move { client.write(volume, offset, &data).await }).await {
                     Ok(Ok(())) => answered,
                     Ok(Err(failure)) => {
@@ -325,7 +350,12 @@ pub fn serve_volume_device(device: &VolumeDevice) -> Result<(), String> {
     });
     let limiter = Arc::new(VolumeLimiter::new(device.qos, std::time::Instant::now()));
     runtime.spawn(follow_limits(Arc::clone(&limiter), device.state_file.clone()));
-    let backing = Backing { client, runtime: runtime.handle().clone(), volume: device.volume, limiter };
+    let cipher = match &device.key {
+        Some(HandedKey(key)) => Some(Arc::new(BlockCipher::new(&VolumeKey::from_hexadecimal(key)?))),
+        None => None,
+    };
+    let backing =
+        Backing { client, runtime: runtime.handle().clone(), volume: device.volume, limiter, cipher };
     let size_bytes = device.size_bytes;
     let announced = device.clone();
     let served = control.run_target(
@@ -354,6 +384,7 @@ pub fn serve_volume_device(device: &VolumeDevice) -> Result<(), String> {
                 size_bytes: announced.size_bytes,
                 device_id: i32::try_from(control.dev_info().dev_id).ok(),
                 qos: announced.qos,
+                wrapped_key: announced.wrapped_key.clone(),
             };
             tracing::info!(device = %state.device.display(), volume = %state.volume, "the volume device is ready");
             record_state(&announced.state_file, &state);

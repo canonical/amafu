@@ -10,6 +10,7 @@ Generated from the kind registry by `cargo rig reference`. Do not edit it by han
 | BlockDevice | `/v1/block-devices` | 1 | cluster | nodes, and operators for their specification |
 | StoragePlacement | `/v1/storage-placements` | 1 | cluster | nodes, and operators for their specification |
 | StoragePlacementShard | `/v1/storage-placement-shards` | 1 | cluster | nodes, and operators for their specification |
+| VolumeKeyring | `/v1/volume-keyrings` | 1 | cluster | admins, who can never read it back |
 | ExternalNetwork | `/v1/external-networks` | 1 | cluster | operators |
 | CertificateRevocation | `/v1/certificate-revocations` | 1 | cluster | admins |
 | ClusterVersion | `/v1/cluster-versions` | 1 | cluster | admins |

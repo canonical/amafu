@@ -17,6 +17,8 @@ pub enum VolumeCommand {
         backend: ObjectName,
         #[arg(long = "from-image", value_name = "IMAGE")]
         source_image: Option<ObjectName>,
+        #[arg(long, help = "Encrypt the volume with its own key; only distributed backends can")]
+        encrypted: bool,
     },
     #[command(about = "Grow a volume, even while a VM uses it; volumes never shrink")]
     Grow {
@@ -57,8 +59,9 @@ impl Tabulated for Volume {
 
 pub async fn run(client: &ApiClient, command: VolumeCommand, format: OutputFormat) -> anyhow::Result<()> {
     match command {
-        VolumeCommand::Create { name, size_gibibytes, backend, source_image } => {
-            let specification = VolumeSpecification { size_gibibytes, backend, source_image, qos: None };
+        VolumeCommand::Create { name, size_gibibytes, backend, source_image, encrypted } => {
+            let specification =
+                VolumeSpecification { size_gibibytes, backend, source_image, qos: None, encrypted };
             create::<Volume>(client, &name, &specification, format).await
         }
         VolumeCommand::Grow { name, size_gibibytes } => {

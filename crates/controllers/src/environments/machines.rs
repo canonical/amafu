@@ -80,6 +80,7 @@ impl<'a> Machine<'a> {
             backend: plan.storage_backend,
             source_image: Some(plan.image),
             qos: None,
+            encrypted: false,
         };
         self.objects.ensure::<Volume>(&self.volume_reference(), labels.clone(), volume).await?;
         let vm = VmSpecification {

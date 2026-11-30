@@ -15,6 +15,7 @@ pub struct VolumeRequest {
     pub volume_id: ObjectId,
     pub size_bytes: u64,
     pub source_image: Option<PathBuf>,
+    pub encrypted: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -30,11 +31,33 @@ pub enum StorageProtocol {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum AttachTarget {
-    LocalFile { node: NodeName, path: PathBuf },
-    NfsFile { server: String, export: String, file: String },
-    NvmeTcp { qualified_name: String, addresses: Vec<SocketAddrV4> },
-    Rbd { monitors: Vec<SocketAddrV4>, pool: String, image: String, user: String, key: String },
-    Distributed { backend: String, volume: String, size_bytes: u64, qos: Option<VolumeQos> },
+    LocalFile {
+        node: NodeName,
+        path: PathBuf,
+    },
+    NfsFile {
+        server: String,
+        export: String,
+        file: String,
+    },
+    NvmeTcp {
+        qualified_name: String,
+        addresses: Vec<SocketAddrV4>,
+    },
+    Rbd {
+        monitors: Vec<SocketAddrV4>,
+        pool: String,
+        image: String,
+        user: String,
+        key: String,
+    },
+    Distributed {
+        backend: String,
+        volume: String,
+        size_bytes: u64,
+        qos: Option<VolumeQos>,
+        wrapped_key: Option<String>,
+    },
 }
 
 impl AttachTarget {

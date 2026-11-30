@@ -33,4 +33,6 @@ pub trait LocalDisks: Send + Sync {
     ) -> Result<DiskId, ActionError>;
 
     async fn release(&self, stable_path: &str) -> Result<(), ActionError>;
+
+    async fn erase(&self, stable_path: &str) -> Result<(), ActionError>;
 }

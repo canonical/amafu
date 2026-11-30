@@ -220,6 +220,7 @@ mod plugin_kit {
             volume_id: amafu_domain::ObjectId::from_uuid(uuid::Uuid::from_u128(9)),
             size_bytes: 1024 * 1024,
             source_image: None,
+            encrypted: false,
         }
     }
 
@@ -306,6 +307,7 @@ mod plugin_kit {
             identifier: String::from("volume-1"),
             size_bytes: 1,
             node: None,
+            wrapped_key: None,
         };
         assert!(!provider.export_to_node(&volume, &node()).await.unwrap_err().is_retryable());
     }

@@ -64,6 +64,7 @@ async fn a_vm_boots_from_a_cloned_volume(cluster: &dyn Cluster) -> ScenarioResul
         backend: name("local-disk")?,
         source_image: Some(name("noble-minimal")?),
         qos: None,
+        encrypted: false,
     };
     member.create::<Volume>(&name("noble-root")?, &volume).await?;
     let specification = VmSpecification {
@@ -113,6 +114,7 @@ async fn an_nfs_volume_is_attached(cluster: &dyn Cluster) -> ScenarioResult {
         backend: name("shared-nfs")?,
         source_image: None,
         qos: None,
+        encrypted: false,
     };
     member.create::<Volume>(&name("shared-data")?, &volume).await?;
     volume_in_phase(&member, cluster, "shared-data", VolumePhase::Available).await?;
@@ -174,6 +176,7 @@ async fn block_volumes_follow_their_vm(cluster: &dyn Cluster) -> ScenarioResult 
             backend: name(&backend)?,
             source_image: None,
             qos: None,
+            encrypted: false,
         };
         let created = member.create::<Volume>(&name(&volume_name)?, &volume).await?;
         volume_in_phase(&member, cluster, &volume_name, VolumePhase::Available).await?;

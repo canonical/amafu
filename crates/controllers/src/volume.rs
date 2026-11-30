@@ -123,6 +123,7 @@ fn plan_provisioning(volume: &Object<Volume>, observation: &VolumeObservation) -
             volume_id: volume.metadata.id,
             size_bytes: volume.specification.size_bytes(),
             source_image,
+            encrypted: volume.specification.encrypted,
         },
         observed_generation: volume.metadata.generation,
     }]
@@ -338,6 +339,7 @@ mod tests {
                 backend: name("local"),
                 source_image: source_image.map(name),
                 qos: None,
+                encrypted: false,
             },
             status: VolumeStatus::default(),
         }
@@ -360,6 +362,7 @@ mod tests {
                 identifier: String::from("data"),
                 size_bytes: 1 << 30,
                 node: None,
+                wrapped_key: None,
             }),
             attached_to: None,
             message: None,

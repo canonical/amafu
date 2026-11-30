@@ -12,8 +12,9 @@ use amafu_interfaces::{ActionError, AttachTarget, StorageProtocol, Store, Volume
 use uuid::Uuid;
 
 use crate::device::{
-    DeviceState, LimitsRecord, VOLUME_DEVICE_COMMAND, VolumeDevice, limits_file, record_state,
+    DeviceState, HandedKey, LimitsRecord, VOLUME_DEVICE_COMMAND, VolumeDevice, limits_file, record_state,
 };
+use crate::encryption::key_encryption_key;
 use crate::transport::NodeIdentity;
 use libublk::ctrl::UblkCtrl;
 
@@ -28,6 +29,12 @@ pub struct DistributedAttacher {
     identity: NodeIdentity,
     store: Arc<dyn Store>,
     cgroup_of: fn(Uuid) -> PathBuf,
+}
+
+struct Launch {
+    size_bytes: u64,
+    qos: Option<VolumeQos>,
+    wrapped_key: Option<String>,
 }
 
 fn failure(reason: impl std::fmt::Display) -> ActionError {
@@ -93,10 +100,18 @@ impl DistributedAttacher {
         &self,
         backend: &str,
         volume: Uuid,
-        size_bytes: u64,
-        qos: Option<VolumeQos>,
+        launch: Launch,
         recover_device: Option<i32>,
     ) -> Result<PathBuf, ActionError> {
+        let key = match &launch.wrapped_key {
+            Some(wrapped) => {
+                let key_encryption_key = key_encryption_key(self.store.as_ref()).await?;
+                let key =
+                    key_encryption_key.unwrap(&volume.to_string(), wrapped).map_err(ActionError::fatal)?;
+                Some(HandedKey(key.hexadecimal()))
+            }
+            None => None,
+        };
         let placement = self.placement(backend).await?;
         let seeds = placement
             .disks
@@ -106,13 +121,15 @@ impl DistributedAttacher {
         let device = VolumeDevice {
             backend: backend.to_owned(),
             volume,
-            size_bytes,
+            size_bytes: launch.size_bytes,
             node: self.node.clone(),
             identity: self.identity.clone(),
             seeds,
             state_file: self.state_file(volume),
             recover_device,
-            qos,
+            qos: launch.qos,
+            wrapped_key: launch.wrapped_key,
+            key,
         };
         self.start(&device)?;
         let deadline = tokio::time::Instant::now() + READY_WITHIN;
@@ -139,9 +156,12 @@ impl DistributedAttacher {
             let Some(id) = crashed_device(&state) else {
                 continue;
             };
-            if let Err(error) =
-                self.launch(&state.backend, state.volume, state.size_bytes, state.qos, Some(id)).await
-            {
+            let launch = Launch {
+                size_bytes: state.size_bytes,
+                qos: state.qos,
+                wrapped_key: state.wrapped_key.clone(),
+            };
+            if let Err(error) = self.launch(&state.backend, state.volume, launch, Some(id)).await {
                 tracing::error!(%error, volume = %state.volume, "a volume device whose process ended cannot be taken over");
             }
         }
@@ -173,7 +193,7 @@ impl VolumeAttacher for DistributedAttacher {
     }
 
     async fn attach(&self, target: &AttachTarget) -> Result<PathBuf, ActionError> {
-        let AttachTarget::Distributed { backend, volume, size_bytes, qos } = target else {
+        let AttachTarget::Distributed { backend, volume, size_bytes, qos, wrapped_key } = target else {
             return Err(ActionError::invalid("the target does not suit this attacher"));
         };
         let volume: Uuid = volume.parse().map_err(failure)?;
@@ -181,7 +201,8 @@ impl VolumeAttacher for DistributedAttacher {
             return Ok(state.device);
         }
         let crashed = read_state(&self.state_file(volume)).as_ref().and_then(crashed_device);
-        self.launch(backend, volume, *size_bytes, *qos, crashed).await
+        let launch = Launch { size_bytes: *size_bytes, qos: *qos, wrapped_key: wrapped_key.clone() };
+        self.launch(backend, volume, launch, crashed).await
     }
 
     async fn detach(&self, target: &AttachTarget) -> Result<(), ActionError> {
@@ -260,6 +281,7 @@ impl VolumeAttacher for DistributedAttacher {
                     volume: state.volume.to_string(),
                     size_bytes: state.size_bytes,
                     qos: state.qos,
+                    wrapped_key: state.wrapped_key,
                 };
                 (target, state.device)
             })
@@ -280,6 +302,7 @@ mod tests {
             size_bytes: 1 << 30,
             device_id,
             qos: None,
+            wrapped_key: None,
         }
     }
 

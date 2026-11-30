@@ -508,6 +508,7 @@ mod tests {
                 backend: name("local"),
                 source_image: None,
                 qos: None,
+                encrypted: false,
             },
             status: VolumeStatus {
                 phase: VolumePhase::Attached,
@@ -515,6 +516,7 @@ mod tests {
                     identifier: String::from("data"),
                     size_bytes: 1,
                     node: None,
+                    wrapped_key: None,
                 }),
                 attached_to: Some(name(vm_name)),
                 message: None,

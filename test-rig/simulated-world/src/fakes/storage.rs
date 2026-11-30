@@ -86,6 +86,7 @@ impl StorageProvider for FakeProvider {
             identifier: request.volume_id.to_string(),
             size_bytes: request.size_bytes,
             node: is_local.then(|| self.node.clone()),
+            wrapped_key: None,
         })
     }
 
@@ -138,6 +139,7 @@ impl StorageProvider for FakeProvider {
                 volume: volume.identifier.clone(),
                 size_bytes: volume.size_bytes,
                 qos: None,
+                wrapped_key: volume.wrapped_key.clone(),
             },
         })
     }

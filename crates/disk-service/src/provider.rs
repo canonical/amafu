@@ -11,6 +11,7 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::client::ExtentClient;
+use crate::encryption::{VolumeKey, ensure_keyring};
 use crate::transport::StorageTransport;
 
 const REVOCATION_MARGIN: Duration = Duration::from_secs(2);
@@ -87,11 +88,15 @@ impl StorageProvider for DistributedProvider {
                 "distributed volumes start empty; images cannot be copied into them yet",
             ));
         }
-        Ok(ProvisionedVolume {
-            identifier: request.volume_id.to_string(),
-            size_bytes: request.size_bytes,
-            node: None,
-        })
+        let identifier = request.volume_id.to_string();
+        let wrapped_key = if request.encrypted {
+            let key_encryption_key = ensure_keyring(self.store.as_ref()).await?;
+            let key = VolumeKey::generate().map_err(ActionError::retryable)?;
+            Some(key_encryption_key.wrap(&identifier, &key).map_err(ActionError::retryable)?)
+        } else {
+            None
+        };
+        Ok(ProvisionedVolume { identifier, size_bytes: request.size_bytes, node: None, wrapped_key })
     }
 
     async fn delete_volume(&self, volume: &ProvisionedVolume) -> Result<(), ActionError> {
@@ -118,6 +123,7 @@ impl StorageProvider for DistributedProvider {
             volume: volume.identifier.clone(),
             size_bytes: volume.size_bytes,
             qos: None,
+            wrapped_key: volume.wrapped_key.clone(),
         })
     }
 

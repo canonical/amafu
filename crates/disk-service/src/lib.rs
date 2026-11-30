@@ -3,6 +3,7 @@ pub mod attacher;
 pub mod client;
 pub mod device;
 pub mod disk;
+pub mod encryption;
 pub mod extents;
 pub mod http_peers;
 pub mod label;

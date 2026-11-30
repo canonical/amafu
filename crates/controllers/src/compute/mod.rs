@@ -229,8 +229,14 @@ impl ComputeController {
     async fn target_of(&self, attachment: &VolumeAttachment) -> Result<AttachTarget, ActionError> {
         let provider = self.services.storage.provider(&attachment.backend)?;
         match provider.export_to_node(&attachment.provisioned, &self.node).await? {
-            AttachTarget::Distributed { backend, volume, size_bytes, .. } => {
-                Ok(AttachTarget::Distributed { backend, volume, size_bytes, qos: attachment.qos })
+            AttachTarget::Distributed { backend, volume, size_bytes, wrapped_key, .. } => {
+                Ok(AttachTarget::Distributed {
+                    backend,
+                    volume,
+                    size_bytes,
+                    qos: attachment.qos,
+                    wrapped_key,
+                })
             }
             target => Ok(target),
         }

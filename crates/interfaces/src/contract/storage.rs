@@ -13,6 +13,7 @@ pub async fn storage_contract(
         volume_id: ObjectId::from_uuid(uuid::Uuid::from_u128(0x00a1_fa00_0000_0000_0000_0000_0000_c0de)),
         size_bytes: 64 * 1024 * 1024,
         source_image: None,
+        encrypted: false,
     };
     let provisioned = succeed(provider.create_volume(&request).await, "creating a volume works")?;
     let again = succeed(provider.create_volume(&request).await, "creating a volume is idempotent")?;
@@ -59,6 +60,7 @@ fn contract_volume(volume_number: u128) -> VolumeRequest {
         )),
         size_bytes: 32 * 1024 * 1024,
         source_image: None,
+        encrypted: false,
     }
 }
 

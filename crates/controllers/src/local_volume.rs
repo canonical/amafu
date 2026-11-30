@@ -76,6 +76,7 @@ pub fn plan_local_volume(observation: &LocalVolumeObservation) -> Vec<LocalVolum
             volume_id: volume.metadata.id,
             size_bytes: volume.specification.size_bytes(),
             source_image: observation.cached_source.as_ref().map(|cached| cached.path.clone()),
+            encrypted: false,
         })],
     }
 }
@@ -225,6 +226,7 @@ mod tests {
                 backend: name("local"),
                 source_image: None,
                 qos: None,
+                encrypted: false,
             },
             status: VolumeStatus::default(),
         }
@@ -236,6 +238,7 @@ mod tests {
             identifier: String::from("data"),
             size_bytes: 1,
             node: Some(NodeName::new(node).unwrap()),
+            wrapped_key: None,
         });
         volume
     }

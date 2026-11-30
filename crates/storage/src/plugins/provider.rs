@@ -84,7 +84,12 @@ impl StorageProvider for WebAssemblyProvider {
         if volume.size_in_bytes < request.size_bytes {
             return Err(ActionError::invalid("the plugin provisioned a smaller volume than asked"));
         }
-        Ok(ProvisionedVolume { identifier: volume.identifier, size_bytes: volume.size_in_bytes, node: None })
+        Ok(ProvisionedVolume {
+            identifier: volume.identifier,
+            size_bytes: volume.size_in_bytes,
+            node: None,
+            wrapped_key: None,
+        })
     }
 
     async fn delete_volume(&self, volume: &ProvisionedVolume) -> Result<(), ActionError> {

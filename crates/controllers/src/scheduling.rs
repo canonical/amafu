@@ -559,6 +559,7 @@ mod tests {
                 backend: name("local"),
                 source_image: None,
                 qos: None,
+                encrypted: false,
             },
             status: VolumeStatus::default(),
         };
@@ -566,6 +567,7 @@ mod tests {
             identifier: String::from("data"),
             size_bytes: 1,
             node: Some(node_name("node-b")),
+            wrapped_key: None,
         });
         let mut root = pinned.clone();
         root.metadata.name = name("root");
