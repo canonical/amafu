@@ -23,6 +23,8 @@ use time::OffsetDateTime;
 
 pub const REACHABLE_WITHIN: Duration = Duration::from_secs(15);
 pub const FAILURE_GRACE: Duration = Duration::from_secs(600);
+const SLOW_DISK_FLOOR_MILLISECONDS: u64 = 200;
+const SLOW_DISK_FACTOR: u64 = 5;
 const RECOVERY_BUDGET: usize = 32;
 const GIBIBYTE: u64 = 1 << 30;
 
@@ -62,6 +64,20 @@ fn distributed_settings(backend: &Object<StorageBackend>) -> Option<(&[ObjectNam
     }
 }
 
+fn is_much_slower(disk: DiskId, latencies: &BTreeMap<DiskId, u64>) -> bool {
+    let Some(own) = latencies.get(&disk).copied() else {
+        return false;
+    };
+    let mut others: Vec<u64> =
+        latencies.iter().filter(|(other, _)| **other != disk).map(|(_, latency)| *latency).collect();
+    if others.len() < 2 {
+        return false;
+    }
+    others.sort_unstable();
+    let median = others[others.len() / 2];
+    own >= SLOW_DISK_FLOOR_MILLISECONDS && own > median.saturating_mul(SLOW_DISK_FACTOR)
+}
+
 fn is_cut_off(disk: DiskId, fresh_reports: &BTreeMap<DiskId, &BTreeSet<DiskId>>) -> bool {
     let witnesses: Vec<&&BTreeSet<DiskId>> =
         fresh_reports.iter().filter(|(reporter, _)| **reporter != disk).map(|(_, report)| report).collect();
@@ -79,6 +95,12 @@ fn disk_states(
         .iter()
         .filter(|device| age(observation.now, device.status.last_heartbeat) < REACHABLE_WITHIN)
         .filter_map(|device| Some((device.status.claimed_disk()?, &device.status.unreachable_peers)))
+        .collect();
+    let fresh_latencies: BTreeMap<DiskId, u64> = observation
+        .devices
+        .iter()
+        .filter(|device| age(observation.now, device.status.last_heartbeat) < REACHABLE_WITHIN)
+        .filter_map(|device| Some((device.status.claimed_disk()?, device.status.io?.slow_milliseconds)))
         .collect();
     let mut states = BTreeMap::new();
     for device in &observation.devices {
@@ -99,7 +121,9 @@ fn disk_states(
             .and_then(|node| node.status.storage_address.or(node.status.underlay_address))
             .map(|address| SocketAddrV4::new(address, DISK_SERVICE_PORT));
         let heartbeat_age = age(observation.now, device.status.last_heartbeat);
-        let is_reachable = heartbeat_age < REACHABLE_WITHIN && !is_cut_off(*disk, &fresh_reports);
+        let is_reachable = heartbeat_age < REACHABLE_WITHIN
+            && !is_cut_off(*disk, &fresh_reports)
+            && !is_much_slower(*disk, &fresh_latencies);
         let weight = u32::try_from((device.specification.size_bytes / GIBIBYTE).max(1)).unwrap_or(u32::MAX);
         let placed = PlacedDisk {
             device: device.metadata.name.clone(),
@@ -416,6 +440,7 @@ mod tests {
                 extent_slots: 5000,
                 used_extent_slots: 0,
                 unreachable_peers: BTreeSet::new(),
+                io: None,
             },
         }
     }
@@ -497,6 +522,36 @@ mod tests {
         let disk_3 = DiskId(uuid::Uuid::from_u128(3));
         assert!(
             specification.groups.iter().all(|group| group.role_of(disk_3) == Some(MemberRole::Recovering))
+        );
+    }
+
+    fn answering_in(number: u128, slow_milliseconds: u64) -> Object<BlockDevice> {
+        let mut device = device(number, fresh());
+        device.status.io = Some(amafu_domain::kinds::block_device::DiskIo { slow_milliseconds, errors: 0 });
+        device
+    }
+
+    #[test]
+    fn a_disk_much_slower_than_its_peers_is_demoted_but_uniform_slowness_is_not() {
+        let placement =
+            created(&observation(vec![device(1, fresh()), device(2, fresh()), device(3, fresh())], None));
+        let one_slow = observation(
+            vec![answering_in(1, 8), answering_in(2, 12), answering_in(3, 900)],
+            Some(placement.clone()),
+        );
+        let Some(PlacementAction::Update { specification, .. }) = plan_placement(&one_slow)
+            .into_iter()
+            .find(|action| matches!(action, PlacementAction::Update { .. }))
+        else {
+            panic!("the slow disk must be demoted");
+        };
+        assert!(!specification.disks[&DiskId(uuid::Uuid::from_u128(3))].is_reachable);
+        let all_slow = observation(
+            vec![answering_in(1, 700), answering_in(2, 800), answering_in(3, 900)],
+            Some(placement),
+        );
+        assert!(
+            !plan_placement(&all_slow).iter().any(|action| matches!(action, PlacementAction::Update { .. }))
         );
     }
 
