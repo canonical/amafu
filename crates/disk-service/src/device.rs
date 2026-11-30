@@ -25,6 +25,7 @@ const LOGICAL_BLOCK_SHIFT: u8 = 12;
 const SECTOR_SHIFT: u32 = 9;
 const NO_SUCH_OPERATION: i32 = -22;
 const INPUT_OUTPUT_ERROR: i32 = -5;
+const NEW_DEVICE: i32 = -1;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VolumeDevice {
@@ -35,6 +36,8 @@ pub struct VolumeDevice {
     pub identity: NodeIdentity,
     pub seeds: Vec<(NodeName, SocketAddrV4)>,
     pub state_file: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recover_device: Option<i32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -44,6 +47,8 @@ pub struct DeviceState {
     pub backend: String,
     pub volume: Uuid,
     pub size_bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_id: Option<i32>,
 }
 
 #[derive(Clone)]
@@ -205,13 +210,26 @@ pub fn serve_volume_device(device: &VolumeDevice) -> Result<(), String> {
         device.seeds.clone(),
     ));
     runtime.block_on(client.refresh()).map_err(|failure| failure.to_string())?;
+    let (id, flags) = match device.recover_device {
+        Some(id) => {
+            UblkCtrl::new_simple(id)
+                .and_then(|crashed| crashed.start_user_recover())
+                .map_err(|error| format!("taking over volume device {id} failed: {error}"))?;
+            (id, UblkFlags::UBLK_DEV_F_RECOVER_DEV)
+        }
+        None => (NEW_DEVICE, UblkFlags::UBLK_DEV_F_ADD_DEV),
+    };
     let control = Arc::new(
         UblkCtrlBuilder::default()
             .name("amafu")
+            .id(id)
             .nr_queues(QUEUES)
             .depth(QUEUE_DEPTH)
             .io_buf_bytes(IO_BUFFER_BYTES)
-            .dev_flags(UblkFlags::UBLK_DEV_F_ADD_DEV)
+            .ctrl_flags(u64::from(
+                libublk::sys::UBLK_F_USER_RECOVERY | libublk::sys::UBLK_F_USER_RECOVERY_REISSUE,
+            ))
+            .dev_flags(flags)
             .build()
             .map_err(|error| error.to_string())?,
     );
@@ -246,6 +264,7 @@ pub fn serve_volume_device(device: &VolumeDevice) -> Result<(), String> {
                 backend: announced.backend.clone(),
                 volume: announced.volume,
                 size_bytes: announced.size_bytes,
+                device_id: i32::try_from(control.dev_info().dev_id).ok(),
             };
             tracing::info!(device = %state.device.display(), volume = %state.volume, "the volume device is ready");
             record_state(&announced.state_file, &state);

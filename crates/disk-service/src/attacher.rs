@@ -12,6 +12,7 @@ use uuid::Uuid;
 
 use crate::device::{DeviceState, VOLUME_DEVICE_COMMAND, VolumeDevice};
 use crate::transport::NodeIdentity;
+use libublk::ctrl::UblkCtrl;
 
 const READY_WITHIN: Duration = Duration::from_secs(30);
 const STOPPED_WITHIN: Duration = Duration::from_secs(15);
@@ -33,6 +34,15 @@ fn is_running(process_id: u32) -> bool {
     std::fs::read(format!("/proc/{process_id}/cmdline")).is_ok_and(|command_line| {
         command_line.split(|byte| *byte == 0).any(|word| word == VOLUME_DEVICE_COMMAND.as_bytes())
     })
+}
+
+#[must_use]
+pub fn device_to_take_over(state: &DeviceState, is_running: bool, device_exists: bool) -> Option<i32> {
+    (!is_running && device_exists).then_some(state.device_id).flatten()
+}
+
+fn crashed_device(state: &DeviceState) -> Option<i32> {
+    device_to_take_over(state, is_running(state.process_id), state.device.exists())
 }
 
 fn read_state(path: &Path) -> Option<DeviceState> {
@@ -69,6 +79,60 @@ impl DistributedAttacher {
             .ok_or_else(|| failure(format!("{backend} has no placement yet")))
     }
 
+    async fn launch(
+        &self,
+        backend: &str,
+        volume: Uuid,
+        size_bytes: u64,
+        recover_device: Option<i32>,
+    ) -> Result<PathBuf, ActionError> {
+        let placement = self.placement(backend).await?;
+        let seeds = placement
+            .disks
+            .values()
+            .filter_map(|placed| placed.address.map(|address| (placed.node.clone(), address)))
+            .collect();
+        let device = VolumeDevice {
+            backend: backend.to_owned(),
+            volume,
+            size_bytes,
+            node: self.node.clone(),
+            identity: self.identity.clone(),
+            seeds,
+            state_file: self.state_file(volume),
+            recover_device,
+        };
+        self.start(&device)?;
+        let deadline = tokio::time::Instant::now() + READY_WITHIN;
+        while tokio::time::Instant::now() < deadline {
+            if let Some(state) = self.running_state(volume) {
+                match recover_device {
+                    Some(id) => tracing::warn!(%volume, id, "took over a volume device whose process ended"),
+                    None => {
+                        tracing::info!(%volume, device = %state.device.display(), "attached a distributed volume");
+                    }
+                }
+                return Ok(state.device);
+            }
+            tokio::time::sleep(POLL).await;
+        }
+        Err(failure(format!("the device for volume {volume} did not appear")))
+    }
+
+    pub async fn recover_crashed(&self) {
+        let Ok(entries) = std::fs::read_dir(&self.state_directory) else {
+            return;
+        };
+        for state in entries.flatten().filter_map(|entry| read_state(&entry.path())) {
+            let Some(id) = crashed_device(&state) else {
+                continue;
+            };
+            if let Err(error) = self.launch(&state.backend, state.volume, state.size_bytes, Some(id)).await {
+                tracing::error!(%error, volume = %state.volume, "a volume device whose process ended cannot be taken over");
+            }
+        }
+    }
+
     fn start(&self, device: &VolumeDevice) -> Result<(), ActionError> {
         std::fs::create_dir_all(&self.state_directory).map_err(failure)?;
         let mut child = Command::new(&self.executable)
@@ -102,31 +166,8 @@ impl VolumeAttacher for DistributedAttacher {
         if let Some(state) = self.running_state(volume) {
             return Ok(state.device);
         }
-        let placement = self.placement(backend).await?;
-        let seeds = placement
-            .disks
-            .values()
-            .filter_map(|placed| placed.address.map(|address| (placed.node.clone(), address)))
-            .collect();
-        let device = VolumeDevice {
-            backend: backend.clone(),
-            volume,
-            size_bytes: *size_bytes,
-            node: self.node.clone(),
-            identity: self.identity.clone(),
-            seeds,
-            state_file: self.state_file(volume),
-        };
-        self.start(&device)?;
-        let deadline = tokio::time::Instant::now() + READY_WITHIN;
-        while tokio::time::Instant::now() < deadline {
-            if let Some(state) = self.running_state(volume) {
-                tracing::info!(%volume, device = %state.device.display(), "attached a distributed volume");
-                return Ok(state.device);
-            }
-            tokio::time::sleep(POLL).await;
-        }
-        Err(failure(format!("the device for volume {volume} did not appear")))
+        let crashed = read_state(&self.state_file(volume)).as_ref().and_then(crashed_device);
+        self.launch(backend, volume, *size_bytes, crashed).await
     }
 
     async fn detach(&self, target: &AttachTarget) -> Result<(), ActionError> {
@@ -134,8 +175,18 @@ impl VolumeAttacher for DistributedAttacher {
             return Err(ActionError::invalid("the target does not suit this attacher"));
         };
         let volume: Uuid = volume.parse().map_err(failure)?;
-        let Some(state) = read_state(&self.state_file(volume)).filter(|state| is_running(state.process_id))
-        else {
+        let recorded = read_state(&self.state_file(volume));
+        if let Some(id) = recorded.as_ref().and_then(crashed_device) {
+            tokio::task::spawn_blocking(move || {
+                UblkCtrl::new_simple(id).and_then(|crashed| crashed.del_dev())
+            })
+            .await
+            .map_err(failure)?
+            .map_err(|error| {
+                failure(format!("removing the abandoned device of volume {volume} failed: {error}"))
+            })?;
+        }
+        let Some(state) = recorded.filter(|state| is_running(state.process_id)) else {
             let _ = std::fs::remove_file(self.state_file(volume));
             return Ok(());
         };
@@ -170,5 +221,29 @@ impl VolumeAttacher for DistributedAttacher {
                 (target, state.device)
             })
             .collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state(device_id: Option<i32>) -> DeviceState {
+        DeviceState {
+            process_id: 1,
+            device: PathBuf::from("/dev/ublkb3"),
+            backend: String::from("pool"),
+            volume: Uuid::nil(),
+            size_bytes: 1 << 30,
+            device_id,
+        }
+    }
+
+    #[test]
+    fn only_a_device_that_outlived_its_process_is_taken_over() {
+        assert_eq!(device_to_take_over(&state(Some(3)), false, true), Some(3));
+        assert_eq!(device_to_take_over(&state(Some(3)), false, false), None);
+        assert_eq!(device_to_take_over(&state(Some(3)), true, true), None);
+        assert_eq!(device_to_take_over(&state(None), false, true), None);
     }
 }

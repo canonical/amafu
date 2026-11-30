@@ -26,6 +26,7 @@ use tokio::task::JoinSet;
 use crate::roles::{Services, controller_role, singleton_role, supervise};
 
 const DEVICE_STATE_DIRECTORY: &str = "volume-devices";
+const RECOVERY_CHECK: std::time::Duration = std::time::Duration::from_secs(2);
 
 pub struct NodeDistributedStorage {
     node: NodeName,
@@ -109,6 +110,17 @@ pub fn serve_local_disks(
         Arc::clone(&registry),
         Arc::clone(&storage.transport),
     ));
+    let attacher = Arc::clone(&storage.attacher);
+    roles.spawn(supervise("volume-device-recovery", move || {
+        let attacher = Arc::clone(&attacher);
+        async move {
+            let mut checks = tokio::time::interval(RECOVERY_CHECK);
+            loop {
+                checks.tick().await;
+                attacher.recover_crashed().await;
+            }
+        }
+    }));
     roles.spawn(supervise("disk-service", move || {
         let role = Arc::clone(&role);
         async move { role.run().await }
