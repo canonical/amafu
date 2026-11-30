@@ -9,7 +9,7 @@ use amafu_controllers::block_devices::BlockDeviceController;
 use amafu_controllers::storage_placement::StoragePlacementController;
 use amafu_disk_service::adapters::CertificateAuthenticator;
 use amafu_disk_service::attacher::DistributedAttacher;
-use amafu_disk_service::device::{VolumeDevice, cgroup_name, serve_volume_device};
+use amafu_disk_service::device::{VolumeDevice, cgroup_name, device_records_directory, serve_volume_device};
 use amafu_disk_service::local::SystemDisks;
 use amafu_disk_service::provider::DistributedProvider;
 use amafu_disk_service::role::DiskServiceRole;
@@ -206,7 +206,9 @@ fn confine_volume_device(device: &VolumeDevice) -> anyhow::Result<()> {
     let cgroup = create_service_cgroup(&cgroup_name(device.volume), VOLUME_DEVICE_LIMITS)
         .context("creating the volume device's cgroup")?;
     place_in_cgroup(&cgroup, std::process::id()).context("joining the volume device's cgroup")?;
-    let mut writable = vec![PathBuf::from(DEVICES)];
+    let records = device_records_directory();
+    std::fs::create_dir_all(&records).context("creating the ublk device records directory")?;
+    let mut writable = vec![PathBuf::from(DEVICES), records];
     writable.extend(device.state_file.parent().map(Path::to_path_buf));
     let restrictions =
         Restrictions { readable: VOLUME_DEVICE_READABLE.iter().map(PathBuf::from).collect(), writable };
