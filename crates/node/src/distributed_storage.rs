@@ -1,5 +1,4 @@
 use std::net::SocketAddr;
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use amafu_api::node_identity::NodeAuthenticator;
@@ -9,17 +8,13 @@ use amafu_controllers::block_devices::BlockDeviceController;
 use amafu_controllers::storage_placement::StoragePlacementController;
 use amafu_disk_service::adapters::CertificateAuthenticator;
 use amafu_disk_service::attacher::DistributedAttacher;
-use amafu_disk_service::device::{VolumeDevice, cgroup_name, serve_volume_device};
+use amafu_disk_service::device::{VolumeDevice, serve_volume_device};
 use amafu_disk_service::local::SystemDisks;
 use amafu_disk_service::provider::DistributedProvider;
 use amafu_disk_service::role::DiskServiceRole;
 use amafu_disk_service::server::{DiskRegistry, PeerAuthenticator, disk_service_router};
 use amafu_disk_service::transport::{NodeIdentity, StorageTransport};
 use amafu_domain::{NodeName, ObjectName};
-use amafu_hypervisor::sandbox::{
-    Restrictions, ServiceLimits, SocketFamilies, confine_with_io_uring, create_service_cgroup,
-    place_in_cgroup, service_cgroup_of,
-};
 use amafu_interfaces::{ExternalTool, LocalDisks, StorageProvider, Store, VolumeAttacher};
 use amafu_node_configuration::NodeConfiguration;
 use amafu_reconciler::ReconcilerSettings;
@@ -33,10 +28,6 @@ use crate::roles::{Services, controller_role, singleton_role, supervise};
 const DEVICE_STATE_DIRECTORY: &str = "volume-devices";
 const MARKING_TABLE: &str = "amafu-storage";
 const RECOVERY_CHECK: std::time::Duration = std::time::Duration::from_secs(2);
-const DEVICES: &str = "/dev";
-const VOLUME_DEVICE_READABLE: &[&str] = &["/proc", "/sys", "/usr", "/lib", "/lib64", "/etc"];
-const VOLUME_DEVICE_LIMITS: ServiceLimits =
-    ServiceLimits { cpu_count: 2, memory_mebibytes: 1024, processes: 1024 };
 
 pub struct NodeDistributedStorage {
     node: NodeName,
@@ -82,7 +73,6 @@ pub fn distributed_storage(
         configuration.node.name.clone(),
         identity.clone(),
         Arc::clone(store),
-        |volume| service_cgroup_of(&cgroup_name(volume)),
     ));
     Ok(Some(Arc::new(NodeDistributedStorage {
         node: configuration.node.name.clone(),
@@ -202,24 +192,10 @@ fn mark_bulk_transfers(nft: &ExternalTool) {
     }
 }
 
-fn confine_volume_device(device: &VolumeDevice) -> anyhow::Result<()> {
-    let cgroup = create_service_cgroup(&cgroup_name(device.volume), VOLUME_DEVICE_LIMITS)
-        .context("creating the volume device's cgroup")?;
-    place_in_cgroup(&cgroup, std::process::id()).context("joining the volume device's cgroup")?;
-    let mut writable = vec![PathBuf::from(DEVICES)];
-    writable.extend(device.state_file.parent().map(Path::to_path_buf));
-    let restrictions =
-        Restrictions { readable: VOLUME_DEVICE_READABLE.iter().map(PathBuf::from).collect(), writable };
-    confine_with_io_uring(&restrictions, SocketFamilies::UnixAndInternet)
-        .context("confining the volume device")?;
-    Ok(())
-}
-
 pub fn run_volume_device() -> anyhow::Result<()> {
     let mut hand_over = Vec::new();
     std::io::Read::read_to_end(&mut std::io::stdin(), &mut hand_over)?;
     let device: VolumeDevice =
         serde_json::from_slice(&hand_over).context("reading the volume device's hand-over")?;
-    confine_volume_device(&device)?;
     serve_volume_device(&device).map_err(anyhow::Error::msg)
 }
