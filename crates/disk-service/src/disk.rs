@@ -72,11 +72,13 @@ struct IoRecord {
 }
 
 impl IoRecord {
-    fn record(&mut self, took: Duration, is_error: bool) {
-        if self.recent.len() == RECENT_IO {
-            self.recent.pop_front();
+    fn record(&mut self, took: Option<Duration>, is_error: bool) {
+        if let Some(took) = took {
+            if self.recent.len() == RECENT_IO {
+                self.recent.pop_front();
+            }
+            self.recent.push_back(took);
         }
-        self.recent.push_back(took);
         self.errors += u64::from(is_error);
     }
 
@@ -131,8 +133,9 @@ impl DiskService {
         self.extents.usage()
     }
 
-    async fn blocking<T: Send + 'static>(
+    async fn timed<T: Send + 'static>(
         &self,
+        is_guest_path: bool,
         work: impl FnOnce(&ExtentStore) -> Result<T, ExtentError> + Send + 'static,
     ) -> Result<T, ExtentError> {
         let extents = Arc::clone(&self.extents);
@@ -140,8 +143,23 @@ impl DiskService {
         let outcome =
             tokio::task::spawn_blocking(move || work(&extents)).await.map_err(std::io::Error::other)?;
         let is_error = matches!(outcome, Err(ExtentError::Io(_) | ExtentError::Corrupt { .. }));
-        self.io.lock().unwrap_or_else(PoisonError::into_inner).record(started.elapsed(), is_error);
+        let took = is_guest_path.then(|| started.elapsed());
+        self.io.lock().unwrap_or_else(PoisonError::into_inner).record(took, is_error);
         outcome
+    }
+
+    async fn blocking<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&ExtentStore) -> Result<T, ExtentError> + Send + 'static,
+    ) -> Result<T, ExtentError> {
+        self.timed(false, work).await
+    }
+
+    async fn on_guest_path<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&ExtentStore) -> Result<T, ExtentError> + Send + 'static,
+    ) -> Result<T, ExtentError> {
+        self.timed(true, work).await
     }
 
     #[must_use]
@@ -232,7 +250,9 @@ impl DiskService {
         let _extent = self.extent_locks.lock(&request.extent).await;
         let version = next_version(self.extents.version(request.extent));
         let (extent, offset, written) = (request.extent, request.offset, data.clone());
-        self.on_disk(move |extents| extents.write(extent, offset, &written, version)).await?;
+        self.on_guest_path(move |extents| extents.write(extent, offset, &written, version))
+            .await
+            .map_err(failed)?;
         let replicated = ReplicatedWrite {
             stamp: self.stamp(request.stamp.group, request.stamp.epoch),
             sender: self.me,
@@ -265,7 +285,7 @@ impl DiskService {
         self.recovery.note_guest_io(Instant::now());
         let placement = self.as_primary(&request.stamp).await?;
         let (extent, offset, length) = (request.extent, request.offset, request.length);
-        match self.blocking(move |extents| extents.read(extent, offset, length)).await {
+        match self.on_guest_path(move |extents| extents.read(extent, offset, length)).await {
             Ok(data) => Ok(Bytes::from(data)),
             Err(ExtentError::Corrupt { .. }) => {
                 tracing::warn!(?extent, "a damaged extent is repaired from another copy before it is read");
@@ -299,7 +319,9 @@ impl DiskService {
         match on_replicated_write(self.extents.version(request.extent), request.version) {
             Replicated::Apply => {
                 let (extent, offset, version) = (request.extent, request.offset, request.version);
-                self.on_disk(move |extents| extents.write(extent, offset, &data, version)).await
+                self.on_guest_path(move |extents| extents.write(extent, offset, &data, version))
+                    .await
+                    .map_err(failed)
             }
             Replicated::AlreadyApplied => Ok(()),
             Replicated::NeedsWholeExtent { have } => Err(Refusal::Stale { have }),
@@ -534,5 +556,21 @@ impl DiskService {
     #[must_use]
     pub fn extents(&self) -> Vec<ExtentAddress> {
         self.extents.inventory(|_| true).into_iter().map(|(extent, _)| extent).collect()
+    }
+}
+
+#[cfg(test)]
+mod io_record_tests {
+    use super::*;
+
+    #[test]
+    fn slow_bulk_work_does_not_make_a_disk_look_slow_but_its_errors_count() {
+        let mut record = IoRecord::default();
+        for _ in 0..100 {
+            record.record(Some(Duration::from_millis(5)), false);
+            record.record(None, false);
+        }
+        record.record(None, true);
+        assert_eq!(record.summary(), DiskIo { slow_milliseconds: 5, errors: 1 });
     }
 }
