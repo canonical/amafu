@@ -1,0 +1,125 @@
+.amafu-nav .p-navigation__row {
+  max-width: 80rem;
+  margin: 0 auto;
+  padding-left: 1rem;
+  padding-right: 1rem;
+  padding-top: 0;
+  padding-bottom: 0;
+  align-items: flex-start;
+}
+
+.amafu-nav .p-navigation__items {
+  display: flex;
+  align-items: flex-start;
+}
+
+.amafu-nav .p-navigation__banner,
+.amafu-nav .p-navigation__tagged-logo,
+.amafu-nav .p-navigation__banner .p-navigation__link,
+.amafu-nav .p-navigation__nav,
+.amafu-nav .p-navigation__item {
+  margin-top: 0;
+  margin-bottom: 0;
+  padding-top: 0;
+  padding-bottom: 0;
+  align-items: flex-start;
+}
+
+.amafu-nav .p-navigation__item > .p-navigation__link {
+  margin-top: 0;
+  margin-bottom: 0;
+  padding-top: 0.7rem;
+  padding-bottom: 0.7rem;
+}
+
+.amafu-page .p-strip.is-shallow {
+  padding-top: 1rem;
+  padding-bottom: 1rem;
+}
+
+.amafu-brand {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 0.5rem;
+}
+
+.amafu-brand__logo {
+  width: 2.35rem;
+  height: 2.35rem;
+  display: block;
+}
+
+.amafu-brand__text {
+  font-size: 1.3rem;
+  line-height: 1;
+  margin-bottom: 0.08rem;
+}
+
+html,
+body {
+  height: 100%;
+}
+
+body.amafu-page {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+
+body.amafu-page > main {
+  flex: 1;
+}
+
+#docs-list {
+  max-height: 78vh;
+  overflow: auto;
+}
+
+#docs-list .p-list__item {
+  margin-bottom: 0.25rem;
+}
+
+#docs-content {
+  max-height: 78vh;
+  overflow: auto;
+}
+
+#docs-content pre {
+  overflow: auto;
+}
+
+.amafu-shot {
+  display: block;
+  width: 100%;
+  border: 1px solid #d9d9d9;
+  margin-bottom: 0.35rem;
+  cursor: zoom-in;
+}
+
+.amafu-modal {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.86);
+  z-index: 1200;
+  display: none;
+}
+
+.amafu-modal.is-open {
+  display: block;
+}
+
+.amafu-modal__stage {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1.5rem;
+  overflow: auto;
+}
+
+.amafu-modal__image {
+  max-width: 92vw;
+  max-height: 82vh;
+  transform-origin: center center;
+}

@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Amafu — Image catalogue</title>
+  <link rel="stylesheet" href="/app.css" />
+  <link rel="stylesheet" href="/website/site.css" />
+</head>
+<body class="amafu-page">
+<header class="p-navigation is-dark amafu-nav">
+  <div class="p-navigation__row">
+    <div class="p-navigation__banner"><div class="p-navigation__tagged-logo"><a class="p-navigation__link" href="/website"><span class="amafu-brand"><img src="/logo.svg" alt="" class="amafu-brand__logo" /><span class="p-navigation__logo-title amafu-brand__text">Amafu</span></span></a></div></div>
+    <nav class="p-navigation__nav" aria-label="Main"><ul class="p-navigation__items">
+      <li class="p-navigation__item"><a class="p-navigation__link" href="/website">Home</a></li>
+      <li class="p-navigation__item is-selected"><a class="p-navigation__link" href="/website/images">Image catalogue</a></li>
+      <li class="p-navigation__item"><a class="p-navigation__link" href="/website/docs">Documentation</a></li>
+    </ul></nav>
+  </div>
+</header>
+<main>
+<section class="p-strip is-shallow">
+  <div class="row">
+    <div class="col-12">
+      <h1>Image catalogue</h1>
+      <p>Pick a release and architecture, then download the image tarball, signed manifest, and SHA256.</p>
+    </div>
+  </div>
+  <div class="row">
+    <div class="col-3"><label for="track">Track</label><select id="track"><option value="">All</option><option value="stable">Stable</option><option value="candidate">Candidate</option><option value="edge">Edge</option></select></div>
+    <div class="col-3"><label for="arch">Architecture</label><select id="arch"><option value="">All</option><option value="amd64">amd64</option><option value="arm64">arm64</option></select></div>
+    <div class="col-6"><label for="search">Search release</label><input id="search" type="search" placeholder="26.11, 26.10..." /></div>
+  </div>
+  <div class="row">
+    <div class="col-12">
+      <table class="p-table--mobile-card" id="releases-table">
+        <thead><tr><th>Release</th><th>Architecture</th><th>Track</th><th>Image</th><th>Manifest</th><th>SHA256</th><th>Published</th></tr></thead>
+        <tbody id="release-rows"></tbody>
+      </table>
+    </div>
+  </div>
+</section>
+</main>
+<footer class="p-strip is-shallow">
+  <div class="row">
+    <div class="col-6"><p class="u-text--muted">Amafu website</p></div>
+    <div class="col-6 u-align--right"><a href="/website/docs">Documentation</a> · <a href="/website/images">Images</a></div>
+  </div>
+</footer>
+<script src="/website/site.js"></script>
+</body>
+</html>

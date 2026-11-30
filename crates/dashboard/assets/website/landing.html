@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Amafu — Home</title>
+  <link rel="stylesheet" href="/app.css" />
+  <link rel="stylesheet" href="/website/site.css" />
+</head>
+<body class="amafu-page">
+<header class="p-navigation is-dark amafu-nav">
+  <div class="p-navigation__row">
+    <div class="p-navigation__banner">
+      <div class="p-navigation__tagged-logo">
+        <a class="p-navigation__link" href="/website" aria-label="Amafu">
+          <span class="amafu-brand"><img src="/logo.svg" alt="" class="amafu-brand__logo" /><span class="p-navigation__logo-title amafu-brand__text">Amafu</span></span>
+        </a>
+      </div>
+    </div>
+    <nav class="p-navigation__nav" aria-label="Main">
+      <ul class="p-navigation__items">
+        <li class="p-navigation__item is-selected"><a class="p-navigation__link" href="/website">Home</a></li>
+        <li class="p-navigation__item"><a class="p-navigation__link" href="/website/images">Image catalogue</a></li>
+        <li class="p-navigation__item"><a class="p-navigation__link" href="/website/docs">Documentation</a></li>
+      </ul>
+    </nav>
+  </div>
+</header>
+<main>
+<section class="p-strip is-shallow">
+  <div class="row">
+    <div class="col-8">
+      <h1>Run your own cloud without running a full host stack on every node.</h1>
+      <p class="p-heading--4">Amafu keeps each node small: kernel + one binary.</p>
+      <p>You get one API for VMs, containers, storage, and networking. If you are replacing a complex virtualization estate, Amafu is built for day-2 operations: predictable upgrades, fewer moving parts, and clear failure handling.</p>
+      <p>
+        <a class="p-button--positive" href="/downloads/latest/stable/amd64/image">Get Amafu image</a>
+        <a class="p-button" href="/website/docs">Read docs</a>
+      </p>
+    </div>
+    <div class="col-4">
+      <h3>Amafu web UI</h3>
+      <a class="amafu-shot-link" href="/website/shots/overview.png">
+        <img class="amafu-shot" src="/website/shots/overview.png" alt="Amafu dashboard overview" />
+      </a>
+      <p class="u-text--muted">Overview screen</p>
+    </div>
+  </div>
+</section>
+<section class="p-strip is-shallow">
+  <div class="row">
+    <div class="col-4"><div class="p-card"><h3 class="p-card__title">Install</h3><p>Bring up a cluster from a signed image manifest in a few guided steps.</p></div></div>
+    <div class="col-4"><div class="p-card"><h3 class="p-card__title">Operate</h3><p>Manage compute, storage, networking, and workloads from one API.</p></div></div>
+    <div class="col-4"><div class="p-card"><h3 class="p-card__title">Upgrade safely</h3><p>Roll changes node by node with health checks, pause/resume, and rollback.</p></div></div>
+  </div>
+</section>
+<section class="p-strip is-shallow">
+  <div class="row">
+    <div class="col-4">
+      <a class="amafu-shot-link" href="/website/shots/vms.png">
+        <img class="amafu-shot" src="/website/shots/vms.png" alt="Amafu virtual machines view" />
+      </a>
+      <p class="u-text--muted">Virtual machines</p>
+    </div>
+    <div class="col-4">
+      <a class="amafu-shot-link" href="/website/shots/containers.png">
+        <img class="amafu-shot" src="/website/shots/containers.png" alt="Amafu containers view" />
+      </a>
+      <p class="u-text--muted">Containers</p>
+    </div>
+    <div class="col-4">
+      <div class="p-card">
+        <h3 class="p-card__title">Why teams switch to Amafu</h3>
+        <ul class="p-list">
+          <li class="p-list__item">Fewer components to patch and troubleshoot on every host</li>
+          <li class="p-list__item">One way to operate VMs and containers</li>
+          <li class="p-list__item">Rolling upgrades with canary checks and rollback</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</section>
+<section class="p-strip is-shallow">
+  <div class="row">
+    <div class="col-3"><h2>10-minute lab path</h2><p>For test environments</p></div>
+    <div class="col-3"><h2>Kernel + one binary</h2><p>Minimal host footprint</p></div>
+    <div class="col-3"><h2>A/B slots</h2><p>Safer node upgrades</p></div>
+    <div class="col-3"><h2>Live migration</h2><p>Less disruption during maintenance</p></div>
+  </div>
+</section>
+</main>
+<footer class="p-strip is-shallow">
+  <div class="row">
+    <div class="col-6"><p class="u-text--muted">Amafu website</p></div>
+    <div class="col-6 u-align--right"><a href="/website/docs">Documentation</a> · <a href="/website/images">Images</a></div>
+  </div>
+</footer>
+<script src="/website/site.js"></script>
+</body>
+</html>

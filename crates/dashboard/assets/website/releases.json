@@ -1,0 +1,62 @@
+{
+  "generatedAt": "2026-11-30T00:00:00Z",
+  "releases": [
+    {
+      "version": "26.11.33",
+      "track": "stable",
+      "arch": "amd64",
+      "publishedAt": "2026-11-23T10:30:00Z",
+      "artifacts": {
+        "image": {
+          "fileName": "node-image-26.11.33.tar",
+          "url": "https://downloads.amafu.example/stable/26.11.33/amd64/node-image-26.11.33.tar",
+          "sha256": "fbe79b2f1909e58d6f5a9c4a4f0f4f52fbbfce5ecb6f7f22f307d1b9f1a29704",
+          "size": 1887436800
+        },
+        "manifest": {
+          "fileName": "manifest-26.11.33.json",
+          "url": "https://downloads.amafu.example/stable/26.11.33/amd64/manifest-26.11.33.json",
+          "sha256": "2d1838d690e9624a2d24b20ddd35e2d2287a4059db01813f9a20db4872dd55f0"
+        }
+      }
+    },
+    {
+      "version": "26.11.33",
+      "track": "stable",
+      "arch": "arm64",
+      "publishedAt": "2026-11-23T10:30:00Z",
+      "artifacts": {
+        "image": {
+          "fileName": "node-image-26.11.33-arm64.tar",
+          "url": "https://downloads.amafu.example/stable/26.11.33/arm64/node-image-26.11.33-arm64.tar",
+          "sha256": "7aa23f11a5ca23b87d9ad5c7a6df7c8a3852b4c67b5ef1402df8bfe11aa113ad",
+          "size": 1778384896
+        },
+        "manifest": {
+          "fileName": "manifest-26.11.33-arm64.json",
+          "url": "https://downloads.amafu.example/stable/26.11.33/arm64/manifest-26.11.33-arm64.json",
+          "sha256": "971d98bb4f6ee3fa2fb0ac74e60d14cdf440a5965c9dc2ceb8dfb483790ce8e4"
+        }
+      }
+    },
+    {
+      "version": "26.11.32",
+      "track": "candidate",
+      "arch": "amd64",
+      "publishedAt": "2026-11-20T14:15:00Z",
+      "artifacts": {
+        "image": {
+          "fileName": "node-image-26.11.32.tar",
+          "url": "https://downloads.amafu.example/candidate/26.11.32/amd64/node-image-26.11.32.tar",
+          "sha256": "82d4e210d17fce307f738d22778d88acef0936a9ee8adf3ecf754cfb2935f1dc",
+          "size": 1881145344
+        },
+        "manifest": {
+          "fileName": "manifest-26.11.32.json",
+          "url": "https://downloads.amafu.example/candidate/26.11.32/amd64/manifest-26.11.32.json",
+          "sha256": "f497d94f970f844be8fe8e92b27e7f73f95e6af5bd974f8d04895258001a9ecb"
+        }
+      }
+    }
+  ]
+}
