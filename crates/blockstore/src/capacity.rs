@@ -27,7 +27,18 @@ pub fn backend_status(placement: &StoragePlacementSpecification, usage: &[DiskUs
         recovering_groups: count(GroupHealth::Recovering),
         degraded_groups: count(GroupHealth::Degraded),
         unavailable_groups: count(GroupHealth::Unavailable),
+        cannot_heal: cannot_heal(placement, count(GroupHealth::Healthy)),
     }
+}
+
+fn cannot_heal(placement: &StoragePlacementSpecification, healthy_groups: usize) -> bool {
+    let domains: std::collections::BTreeSet<&str> = placement
+        .disks
+        .values()
+        .filter(|disk| disk.is_reachable)
+        .map(|disk| disk.failure_domain.as_str())
+        .collect();
+    healthy_groups < placement.groups.len() && domains.len() < placement.durability.pieces()
 }
 
 #[must_use]
@@ -73,6 +84,14 @@ mod tests {
             ],
             revoked_nodes: BTreeMap::new(),
         }
+    }
+
+    #[test]
+    fn a_degraded_backend_says_when_no_failure_domain_is_left_to_rebuild_in() {
+        let mut lost_a_node = placement();
+        assert!(!backend_status(&lost_a_node, &[]).cannot_heal);
+        lost_a_node.disks.get_mut(&disk(3)).unwrap().is_reachable = false;
+        assert!(backend_status(&lost_a_node, &[]).cannot_heal);
     }
 
     #[test]

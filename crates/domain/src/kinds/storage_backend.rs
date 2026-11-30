@@ -358,6 +358,8 @@ pub struct DistributedStatus {
     pub recovering_groups: usize,
     pub degraded_groups: usize,
     pub unavailable_groups: usize,
+    #[serde(default)]
+    pub cannot_heal: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]

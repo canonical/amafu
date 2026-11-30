@@ -72,8 +72,10 @@ fn distributed_summary(backend: &Object<StorageBackend>, durability: Durability,
     };
     let groups =
         status.healthy_groups + status.recovering_groups + status.degraded_groups + status.unavailable_groups;
+    let healing =
+        if status.cannot_heal { "; too few failure domains left to rebuild missing copies" } else { "" };
     format!(
-        "distributed {durability} on {devices} devices, {} of {} GiB used, {} of {groups} groups healthy",
+        "distributed {durability} on {devices} devices, {} of {} GiB used, {} of {groups} groups healthy{healing}",
         gibibytes(status.used_bytes),
         gibibytes(status.usable_bytes),
         status.healthy_groups
