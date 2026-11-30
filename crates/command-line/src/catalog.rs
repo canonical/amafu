@@ -99,8 +99,12 @@ pub async fn create_root_volume(
         None => default_backend(client).await?,
     };
     let name = ObjectName::new(format!("{vm}-root"))?;
-    let specification =
-        VolumeSpecification { size_gibibytes: disk.size_gibibytes, backend, source_image: Some(image) };
+    let specification = VolumeSpecification {
+        size_gibibytes: disk.size_gibibytes,
+        backend,
+        source_image: Some(image),
+        qos: None,
+    };
     let labels =
         if disk.is_kept { BTreeMap::new() } else { BTreeMap::from([(ROOT_OF.to_owned(), vm.to_string())]) };
     match client.create_labelled::<Volume>(&name, labels.clone(), &specification).await {

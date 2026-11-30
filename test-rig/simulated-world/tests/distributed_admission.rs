@@ -169,12 +169,51 @@ mod distributed_admission {
             size_gibibytes: 20,
             backend: pool.clone(),
             source_image: Some(ObjectName::new("noble").unwrap()),
+            qos: None,
         };
         let refused =
             client.create::<Volume>(&ObjectName::new("root").unwrap(), &from_image).await.unwrap_err();
         assert!(refused.to_string().contains("cannot be copied into them yet"), "{refused}");
         let empty = VolumeSpecification { source_image: None, ..from_image };
         client.create::<Volume>(&ObjectName::new("data").unwrap(), &empty).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn only_a_volume_on_a_distributed_backend_can_grow_and_none_can_shrink() {
+        let (client, store) = api();
+        run_feature_level(&store, Feature::DistributedStorage.introduced_in()).await;
+        let disks = vec![
+            add_disk(&store, "node-1").await,
+            add_disk(&store, "node-2").await,
+            add_disk(&store, "node-3").await,
+        ];
+        let pool = ObjectName::new("pool").unwrap();
+        client.create::<StorageBackend>(&pool, &distributed(disks, Durability::default())).await.unwrap();
+        let local = ObjectName::new("local").unwrap();
+        let local_disk = StorageBackendSpecification { provider: StorageProviderSpecification::LocalDisk };
+        client.create::<StorageBackend>(&local, &local_disk).await.unwrap();
+        let resize = |name: &'static str, size_gibibytes: u32, backend: ObjectName| {
+            let client = &client;
+            async move {
+                let name = ObjectName::new(name).unwrap();
+                let current = client.get::<Volume>(name.as_str()).await.unwrap();
+                let specification =
+                    VolumeSpecification { size_gibibytes, backend, source_image: None, qos: None };
+                client
+                    .update::<Volume>(name.as_str(), &specification, Some(current.metadata.generation))
+                    .await
+            }
+        };
+        for (name, backend) in [("data", pool.clone()), ("scratch", local.clone())] {
+            let specification =
+                VolumeSpecification { size_gibibytes: 10, backend, source_image: None, qos: None };
+            client.create::<Volume>(&ObjectName::new(name).unwrap(), &specification).await.unwrap();
+        }
+        resize("data", 20, pool.clone()).await.unwrap();
+        let shrunk = resize("data", 5, pool).await.unwrap_err();
+        assert!(shrunk.to_string().contains("never shrink"), "{shrunk}");
+        let refused = resize("scratch", 20, local).await.unwrap_err();
+        assert!(refused.to_string().contains("cannot grow"), "{refused}");
     }
 
     #[tokio::test]

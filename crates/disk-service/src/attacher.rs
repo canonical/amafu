@@ -5,12 +5,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use amafu_domain::kinds::storage_placement::StoragePlacementSpecification;
+use amafu_domain::kinds::volume::VolumeQos;
 use amafu_domain::{NodeName, ObjectName};
 use amafu_interfaces::placements::read_placement;
 use amafu_interfaces::{ActionError, AttachTarget, StorageProtocol, Store, VolumeAttacher};
 use uuid::Uuid;
 
-use crate::device::{DeviceState, VOLUME_DEVICE_COMMAND, VolumeDevice};
+use crate::device::{
+    DeviceState, LimitsRecord, VOLUME_DEVICE_COMMAND, VolumeDevice, limits_file, record_state,
+};
 use crate::transport::NodeIdentity;
 use libublk::ctrl::UblkCtrl;
 
@@ -65,6 +68,7 @@ impl DistributedAttacher {
 
     fn forget(&self, volume: Uuid) {
         let _ = std::fs::remove_file(self.state_file(volume));
+        let _ = std::fs::remove_file(limits_file(&self.state_file(volume)));
         let _ = std::fs::remove_dir((self.cgroup_of)(volume));
     }
 
@@ -90,6 +94,7 @@ impl DistributedAttacher {
         backend: &str,
         volume: Uuid,
         size_bytes: u64,
+        qos: Option<VolumeQos>,
         recover_device: Option<i32>,
     ) -> Result<PathBuf, ActionError> {
         let placement = self.placement(backend).await?;
@@ -107,6 +112,7 @@ impl DistributedAttacher {
             seeds,
             state_file: self.state_file(volume),
             recover_device,
+            qos,
         };
         self.start(&device)?;
         let deadline = tokio::time::Instant::now() + READY_WITHIN;
@@ -133,7 +139,9 @@ impl DistributedAttacher {
             let Some(id) = crashed_device(&state) else {
                 continue;
             };
-            if let Err(error) = self.launch(&state.backend, state.volume, state.size_bytes, Some(id)).await {
+            if let Err(error) =
+                self.launch(&state.backend, state.volume, state.size_bytes, state.qos, Some(id)).await
+            {
                 tracing::error!(%error, volume = %state.volume, "a volume device whose process ended cannot be taken over");
             }
         }
@@ -165,7 +173,7 @@ impl VolumeAttacher for DistributedAttacher {
     }
 
     async fn attach(&self, target: &AttachTarget) -> Result<PathBuf, ActionError> {
-        let AttachTarget::Distributed { backend, volume, size_bytes } = target else {
+        let AttachTarget::Distributed { backend, volume, size_bytes, qos } = target else {
             return Err(ActionError::invalid("the target does not suit this attacher"));
         };
         let volume: Uuid = volume.parse().map_err(failure)?;
@@ -173,7 +181,7 @@ impl VolumeAttacher for DistributedAttacher {
             return Ok(state.device);
         }
         let crashed = read_state(&self.state_file(volume)).as_ref().and_then(crashed_device);
-        self.launch(backend, volume, *size_bytes, crashed).await
+        self.launch(backend, volume, *size_bytes, *qos, crashed).await
     }
 
     async fn detach(&self, target: &AttachTarget) -> Result<(), ActionError> {
@@ -210,6 +218,34 @@ impl VolumeAttacher for DistributedAttacher {
         Ok(())
     }
 
+    async fn adjust(&self, target: &AttachTarget) -> Result<(), ActionError> {
+        let AttachTarget::Distributed { volume, size_bytes, qos, .. } = target else {
+            return Err(ActionError::invalid("the target does not suit this attacher"));
+        };
+        let volume: Uuid = volume.parse().map_err(failure)?;
+        let state = self
+            .running_state(volume)
+            .ok_or_else(|| failure(format!("the device for volume {volume} is not running")))?;
+        if state.qos != *qos {
+            let limits = serde_json::to_vec(&LimitsRecord { limits: *qos }).map_err(failure)?;
+            std::fs::write(limits_file(&self.state_file(volume)), limits).map_err(failure)?;
+        }
+        if state.size_bytes >= *size_bytes {
+            return Ok(());
+        }
+        let id = state.device_id.ok_or_else(|| failure("the device has no recorded id"))?;
+        let size = *size_bytes;
+        tokio::task::spawn_blocking(move || {
+            UblkCtrl::new_simple(id).and_then(|device| device.update_size(size))
+        })
+        .await
+        .map_err(failure)?
+        .map_err(|error| failure(format!("growing the device for volume {volume} failed: {error}")))?;
+        record_state(&self.state_file(volume), &DeviceState { size_bytes: size, ..state });
+        tracing::info!(%volume, size_bytes = size, "an attached volume grew");
+        Ok(())
+    }
+
     async fn attached(&self) -> Result<Vec<(AttachTarget, PathBuf)>, ActionError> {
         let Ok(entries) = std::fs::read_dir(&self.state_directory) else {
             return Ok(Vec::new());
@@ -223,6 +259,7 @@ impl VolumeAttacher for DistributedAttacher {
                     backend: state.backend,
                     volume: state.volume.to_string(),
                     size_bytes: state.size_bytes,
+                    qos: state.qos,
                 };
                 (target, state.device)
             })
@@ -242,6 +279,7 @@ mod tests {
             volume: Uuid::nil(),
             size_bytes: 1 << 30,
             device_id,
+            qos: None,
         }
     }
 

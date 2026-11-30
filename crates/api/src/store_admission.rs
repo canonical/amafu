@@ -89,7 +89,8 @@ impl StoreAdmission<'_> {
             .await?;
         let is_sharding_enabled = self.is_enabled(Feature::ShardedPlacement).await?;
         storage_admission::check_placement_groups(reference, specification, is_sharding_enabled)?;
-        storage_admission::check_volume_source(self.store, reference, specification).await
+        storage_admission::check_volume_source(self.store, reference, specification).await?;
+        storage_admission::check_volume_growth(self.store, reference, specification).await
     }
 
     async fn refuse_before_its_feature(

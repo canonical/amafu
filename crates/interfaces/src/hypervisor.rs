@@ -1,5 +1,5 @@
 use std::net::Ipv4Addr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use amafu_domain::kinds::vm::MigrationReport;
@@ -131,4 +131,13 @@ pub trait Hypervisor: Send + Sync {
     async fn receive(&self, launch: &VmLaunchSpecification) -> Result<(), ActionError>;
 
     async fn send(&self, vm_id: &ObjectId, target: &MigrationTarget) -> Result<(), ActionError>;
+
+    async fn resize_disk(
+        &self,
+        _vm_id: &ObjectId,
+        _disk: &Path,
+        _size_bytes: u64,
+    ) -> Result<(), ActionError> {
+        Err(ActionError::invalid("this hypervisor cannot resize a disk while the VM runs"))
+    }
 }

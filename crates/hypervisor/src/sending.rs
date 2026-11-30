@@ -36,7 +36,7 @@ pub struct SendJob {
     pub is_alive: fn(&VmDirectory) -> bool,
 }
 
-async fn read_response(stream: &mut UnixStream) -> io::Result<vmm_api::Response> {
+pub(crate) async fn read_response(stream: &mut UnixStream) -> io::Result<vmm_api::Response> {
     let mut received = Vec::new();
     let mut chunk = [0_u8; 4096];
     loop {

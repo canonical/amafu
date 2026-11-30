@@ -224,6 +224,7 @@ mod tests {
                 size_gibibytes: 1,
                 backend: name("local"),
                 source_image: None,
+                qos: None,
             },
             status: VolumeStatus::default(),
         }

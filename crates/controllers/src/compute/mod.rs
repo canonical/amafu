@@ -1,6 +1,6 @@
 pub mod plan;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -12,10 +12,13 @@ use amafu_domain::{Change, NodeName, Object, ObjectId, ObjectReference};
 use amafu_interfaces::objects::{apply, get, list, remove, update_status};
 use amafu_interfaces::{
     ActionError, AttachTarget, Clock, Consistency, Datapath, GuestAgents, Hypervisor, ImageStore,
-    InstanceState, LaunchDisk, NodeLeaseState, RunningInstance, Storage, Store, VmLaunchSpecification,
+    InstanceState, LaunchDisk, NodeLeaseState, RunningInstance, Storage, StorageProtocol, Store,
+    VmLaunchSpecification,
 };
 use amafu_reconciler::{Controller, KeyMapping, WatchedKind};
-pub use plan::{ComputeAction, ObservedImage, ObservedVolume, StartPlan, VmContext, VolumeAttachment};
+pub use plan::{
+    AttachedVolume, ComputeAction, ObservedImage, ObservedVolume, StartPlan, VmContext, VolumeAttachment,
+};
 
 use crate::references::{cluster_reference, project_reference};
 
@@ -180,15 +183,57 @@ impl ComputeController {
             volumes: self.observe_volumes(&vm).await?,
             container_image: self.observe_container_image(&vm).await?,
             realized_ports: self.services.datapath.current().await?.ports,
+            attached: self.attached_volumes().await,
             instance,
             workload,
             vm,
         })
     }
 
+    async fn attached_volumes(&self) -> BTreeMap<String, AttachedVolume> {
+        let Ok(attacher) = self.services.storage.attacher(StorageProtocol::Distributed) else {
+            return BTreeMap::new();
+        };
+        attacher
+            .attached()
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|(target, _)| match target {
+                AttachTarget::Distributed { volume, size_bytes, qos, .. } => {
+                    Some((volume, AttachedVolume { size_bytes, qos }))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    async fn adjust(
+        &self,
+        vm_id: &ObjectId,
+        adjustments: &[(VolumeAttachment, bool)],
+    ) -> Result<(), ActionError> {
+        for (attachment, grows) in adjustments {
+            let target = self.target_of(attachment).await?;
+            let attacher = self.services.storage.attacher(target.protocol())?;
+            attacher.adjust(&target).await?;
+            if *grows {
+                let path = attacher.attach(&target).await?;
+                self.services.hypervisor.resize_disk(vm_id, &path, attachment.provisioned.size_bytes).await?;
+                tracing::info!(%vm_id, volume = %attachment.provisioned.identifier, "the VM sees its volume grow");
+            }
+        }
+        Ok(())
+    }
+
     async fn target_of(&self, attachment: &VolumeAttachment) -> Result<AttachTarget, ActionError> {
         let provider = self.services.storage.provider(&attachment.backend)?;
-        provider.export_to_node(&attachment.provisioned, &self.node).await
+        match provider.export_to_node(&attachment.provisioned, &self.node).await? {
+            AttachTarget::Distributed { backend, volume, size_bytes, .. } => {
+                Ok(AttachTarget::Distributed { backend, volume, size_bytes, qos: attachment.qos })
+            }
+            target => Ok(target),
+        }
     }
 
     async fn start(&self, plan: StartPlan) -> Result<(), ActionError> {
@@ -344,6 +389,7 @@ impl Controller for ComputeController {
             }
             ComputeAction::StopVm(vm_id) => self.services.hypervisor.stop(&vm_id, STOP_GRACE_PERIOD).await,
             ComputeAction::ReleaseVolumes(attachments) => self.release(&attachments).await,
+            ComputeAction::AdjustVolumes { vm_id, adjustments } => self.adjust(&vm_id, &adjustments).await,
             ComputeAction::ReportPhase { observed_generation, status } => {
                 apply::<Vm>(
                     self.store(),

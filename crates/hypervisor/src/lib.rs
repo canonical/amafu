@@ -2,6 +2,7 @@ pub mod adapter;
 pub mod agents;
 pub mod boot;
 pub mod control;
+pub mod disk_resize;
 pub mod images;
 pub mod migration;
 pub mod plan;

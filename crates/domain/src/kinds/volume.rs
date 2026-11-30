@@ -26,6 +26,35 @@ pub struct VolumeSpecification {
     pub backend: ObjectName,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_image: Option<ObjectName>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub qos: Option<VolumeQos>,
+}
+
+pub const DEFAULT_BURST_SECONDS: u32 = 10;
+const LONGEST_BURST_SECONDS: u32 = 3600;
+
+fn default_burst_seconds() -> u32 {
+    DEFAULT_BURST_SECONDS
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VolumeQos {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub iops: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes_per_second: Option<u64>,
+    #[serde(default = "default_burst_seconds")]
+    pub burst_seconds: u32,
+}
+
+impl VolumeQos {
+    fn is_valid(&self) -> bool {
+        (self.iops.is_some() || self.bytes_per_second.is_some())
+            && self.iops != Some(0)
+            && self.bytes_per_second != Some(0)
+            && (1..=LONGEST_BURST_SECONDS).contains(&self.burst_seconds)
+    }
 }
 
 impl VolumeSpecification {
@@ -43,12 +72,23 @@ impl Validate for VolumeSpecification {
             "specification.size_gibibytes",
             "must be between 1 and 16384",
         );
+        error.check(
+            self.qos.as_ref().is_none_or(VolumeQos::is_valid),
+            "specification.qos",
+            "needs a positive iops or bytes_per_second limit, and a burst of 1 to 3600 seconds",
+        );
         error.into_result()
     }
 
     fn validate_update(&self, previous: &Self) -> Result<(), ValidationError> {
         let mut error = ValidationError::new();
-        error.check(self == previous, "specification", "a volume cannot be changed once created");
+        let grown_only = Self { size_gibibytes: previous.size_gibibytes, qos: previous.qos, ..self.clone() };
+        error.check(grown_only == *previous, "specification", "only a volume's size can change once created");
+        error.check(
+            self.size_gibibytes >= previous.size_gibibytes,
+            "specification.size_gibibytes",
+            "a volume can grow but never shrink",
+        );
         error.into_result()
     }
 }
@@ -94,7 +134,12 @@ mod tests {
     use super::*;
 
     fn volume(size_gibibytes: u32) -> VolumeSpecification {
-        VolumeSpecification { size_gibibytes, backend: ObjectName::new("local").unwrap(), source_image: None }
+        VolumeSpecification {
+            size_gibibytes,
+            backend: ObjectName::new("local").unwrap(),
+            source_image: None,
+            qos: None,
+        }
     }
 
     #[test]
@@ -106,8 +151,11 @@ mod tests {
     }
 
     #[test]
-    fn a_volume_is_immutable() {
-        assert!(volume(2).validate_update(&volume(1)).is_err());
+    fn a_volume_can_only_grow() {
+        assert_eq!(volume(2).validate_update(&volume(1)), Ok(()));
         assert_eq!(volume(1).validate_update(&volume(1)), Ok(()));
+        assert!(volume(1).validate_update(&volume(2)).is_err());
+        let moved = VolumeSpecification { backend: ObjectName::new("other").unwrap(), ..volume(2) };
+        assert!(moved.validate_update(&volume(1)).is_err());
     }
 }

@@ -100,6 +100,14 @@ impl StorageProvider for DistributedProvider {
         self.client(&placement.specification).forget_volume(volume_id).await.map_err(failure)
     }
 
+    async fn grow_volume(
+        &self,
+        volume: &ProvisionedVolume,
+        size_bytes: u64,
+    ) -> Result<ProvisionedVolume, ActionError> {
+        Ok(ProvisionedVolume { size_bytes: size_bytes.max(volume.size_bytes), ..volume.clone() })
+    }
+
     async fn export_to_node(
         &self,
         volume: &ProvisionedVolume,
@@ -109,6 +117,7 @@ impl StorageProvider for DistributedProvider {
             backend: self.backend.to_string(),
             volume: volume.identifier.clone(),
             size_bytes: volume.size_bytes,
+            qos: None,
         })
     }
 

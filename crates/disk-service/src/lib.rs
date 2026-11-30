@@ -11,6 +11,7 @@ pub mod locks;
 pub mod placement;
 pub mod probe;
 pub mod provider;
+pub mod qos;
 pub mod role;
 pub mod server;
 pub mod smart;

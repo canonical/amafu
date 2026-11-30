@@ -63,6 +63,7 @@ async fn a_vm_boots_from_a_cloned_volume(cluster: &dyn Cluster) -> ScenarioResul
         size_gibibytes: 4,
         backend: name("local-disk")?,
         source_image: Some(name("noble-minimal")?),
+        qos: None,
     };
     member.create::<Volume>(&name("noble-root")?, &volume).await?;
     let specification = VmSpecification {
@@ -107,7 +108,12 @@ async fn an_nfs_volume_is_attached(cluster: &dyn Cluster) -> ScenarioResult {
     let member = client(cluster, Role::Member).await;
     let provider = StorageProviderSpecification::Nfs { server: export.server.clone(), export: export.export };
     shared_backend(&operator, cluster, "shared-nfs", provider).await?;
-    let volume = VolumeSpecification { size_gibibytes: 1, backend: name("shared-nfs")?, source_image: None };
+    let volume = VolumeSpecification {
+        size_gibibytes: 1,
+        backend: name("shared-nfs")?,
+        source_image: None,
+        qos: None,
+    };
     member.create::<Volume>(&name("shared-data")?, &volume).await?;
     volume_in_phase(&member, cluster, "shared-data", VolumePhase::Available).await?;
     let specification = VmSpecification { volumes: vec![name("shared-data")?], ..VmSpecification::small() };
@@ -163,7 +169,12 @@ async fn block_volumes_follow_their_vm(cluster: &dyn Cluster) -> ScenarioResult 
     for (backend, provider) in cluster.block_backends() {
         shared_backend(&operator, cluster, &backend, provider).await?;
         let volume_name = format!("{backend}-data");
-        let volume = VolumeSpecification { size_gibibytes: 1, backend: name(&backend)?, source_image: None };
+        let volume = VolumeSpecification {
+            size_gibibytes: 1,
+            backend: name(&backend)?,
+            source_image: None,
+            qos: None,
+        };
         let created = member.create::<Volume>(&name(&volume_name)?, &volume).await?;
         volume_in_phase(&member, cluster, &volume_name, VolumePhase::Available).await?;
         let marker = created.id().to_string();

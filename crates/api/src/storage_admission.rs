@@ -78,6 +78,37 @@ pub fn check_placement_groups(
     }
 }
 
+pub async fn check_volume_growth(
+    store: &dyn Store,
+    reference: &ObjectReference,
+    specification: &Value,
+) -> Result<(), Refusal> {
+    if reference.kind != Volume::KIND {
+        return Ok(());
+    }
+    let Ok(wanted) = serde_json::from_value::<VolumeSpecification>(specification.clone()) else {
+        return Ok(());
+    };
+    let Some(current) = get::<Volume>(store, reference, Consistency::Linearizable).await? else {
+        return Ok(());
+    };
+    if wanted.size_gibibytes <= current.specification.size_gibibytes {
+        return Ok(());
+    }
+    let backend = ObjectReference::of::<StorageBackend>(None, current.specification.backend.clone());
+    let can_grow =
+        get::<StorageBackend>(store, &backend, Consistency::Linearizable).await?.is_some_and(|backend| {
+            matches!(backend.specification.provider, StorageProviderSpecification::Distributed { .. })
+        });
+    if can_grow {
+        return Ok(());
+    }
+    Err(Refusal::Unready(format!(
+        "volumes on {} cannot grow; only volumes on distributed backends can",
+        current.specification.backend
+    )))
+}
+
 fn distributed_settings(specification: &Value) -> Option<(Vec<ObjectName>, Durability)> {
     let backend: StorageBackendSpecification = serde_json::from_value(specification.clone()).ok()?;
     match backend.provider {

@@ -1,10 +1,10 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use amafu_domain::kinds::image::Image;
 use amafu_domain::kinds::storage_backend::NamedProvider;
 use amafu_domain::kinds::vm::{BootSource, MigrationPhase, Vm, VmMigration, VmPhase, VmStatus};
-use amafu_domain::kinds::volume::{ProvisionedVolume, Volume};
+use amafu_domain::kinds::volume::{ProvisionedVolume, Volume, VolumeQos};
 use amafu_domain::{NodeName, Object, ObjectId, ObjectName};
 use amafu_interfaces::{
     CachedImage, InstanceMigration, InstanceState, LaunchInterface, MigrationTarget, Payload, PortKey,
@@ -35,12 +35,20 @@ pub struct VmContext {
     pub volumes: Vec<ObservedVolume>,
     pub container_image: Option<ObservedImage>,
     pub realized_ports: BTreeSet<PortKey>,
+    pub attached: BTreeMap<String, AttachedVolume>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VolumeAttachment {
     pub provisioned: ProvisionedVolume,
     pub backend: NamedProvider,
+    pub qos: Option<VolumeQos>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AttachedVolume {
+    pub size_bytes: u64,
+    pub qos: Option<VolumeQos>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,6 +67,7 @@ pub enum ComputeAction {
     StartWorkload { vm_id: ObjectId, workload: Box<WorkloadSpecification> },
     StopVm(ObjectId),
     ReleaseVolumes(Vec<VolumeAttachment>),
+    AdjustVolumes { vm_id: ObjectId, adjustments: Vec<(VolumeAttachment, bool)> },
     ReportPhase { observed_generation: u64, status: VmStatus },
     Remove,
 }
@@ -103,9 +112,23 @@ fn attachments(context: &VmContext) -> Result<Vec<VolumeAttachment>, String> {
                 .backend
                 .clone()
                 .ok_or_else(|| format!("the backend of volume {} is missing", observed.name))?;
-            Ok(VolumeAttachment { provisioned, backend })
+            Ok(VolumeAttachment { provisioned, backend, qos: volume.specification.qos })
         })
         .collect()
+}
+
+fn plan_adjustments(context: &VmContext) -> Option<ComputeAction> {
+    let adjustments: Vec<(VolumeAttachment, bool)> = attachments(context)
+        .ok()?
+        .into_iter()
+        .filter_map(|attachment| {
+            let attached = context.attached.get(&attachment.provisioned.identifier)?;
+            let grows = attached.size_bytes < attachment.provisioned.size_bytes;
+            (grows || attached.qos != attachment.qos).then_some((attachment, grows))
+        })
+        .collect();
+    (!adjustments.is_empty())
+        .then_some(ComputeAction::AdjustVolumes { vm_id: context.vm.metadata.id, adjustments })
 }
 
 fn container_root(context: &VmContext) -> Result<Option<&CachedImage>, String> {
@@ -280,7 +303,10 @@ pub fn plan_vm(context: &VmContext) -> Vec<ComputeAction> {
             plan_running_container(context)
         }
         (true, Some(InstanceState::Running)) => {
-            report(vm, node, VmPhase::Running, None).into_iter().collect()
+            let mut actions: Vec<ComputeAction> =
+                report(vm, node, VmPhase::Running, None).into_iter().collect();
+            actions.extend(plan_adjustments(context));
+            actions
         }
         (_, Some(InstanceState::Exited)) => plan_exited(context),
         (false, Some(InstanceState::Booting | InstanceState::Running)) => {
@@ -456,6 +482,7 @@ mod tests {
             volumes: Vec::new(),
             container_image: None,
             realized_ports: BTreeSet::new(),
+            attached: BTreeMap::new(),
         }
     }
 
@@ -480,6 +507,7 @@ mod tests {
                 size_gibibytes: 1,
                 backend: name("local"),
                 source_image: None,
+                qos: None,
             },
             status: VolumeStatus {
                 phase: VolumePhase::Attached,
@@ -525,6 +553,30 @@ mod tests {
                 }),
             }),
         }
+    }
+
+    #[test]
+    fn a_running_vm_adjusts_a_volume_whose_device_is_smaller_or_differently_limited() {
+        let vm = vm_on(Some("node-a"), VmPhase::Running);
+        let mut running = context(vm.clone(), Some(InstanceState::Running));
+        running.volumes = vec![reserved_volume(vm.metadata.name.as_str())];
+        let attached =
+            |size_bytes, qos| BTreeMap::from([(String::from("data"), AttachedVolume { size_bytes, qos })]);
+        running.attached = attached(0, None);
+        assert!(plan_vm(&running).iter().any(|action| matches!(
+            action,
+            ComputeAction::AdjustVolumes { adjustments, .. } if adjustments[0].0.provisioned.identifier == "data" && adjustments[0].1
+        )));
+        running.attached = attached(1, None);
+        assert!(
+            !plan_vm(&running).iter().any(|action| matches!(action, ComputeAction::AdjustVolumes { .. }))
+        );
+        let limited = Some(VolumeQos { iops: Some(100), bytes_per_second: None, burst_seconds: 10 });
+        running.volumes[0].volume.as_mut().unwrap().specification.qos = limited;
+        assert!(plan_vm(&running).iter().any(|action| matches!(
+            action,
+            ComputeAction::AdjustVolumes { adjustments, .. } if adjustments[0].0.qos == limited && !adjustments[0].1
+        )));
     }
 
     #[test]

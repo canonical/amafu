@@ -37,6 +37,7 @@ pub struct VolumeObservation {
 pub enum VolumeAction {
     Provision { backend: NamedProvider, request: VolumeRequest, observed_generation: u64 },
     DeleteBacking { backend: NamedProvider, provisioned: ProvisionedVolume },
+    Grow { backend: NamedProvider, provisioned: ProvisionedVolume, size_bytes: u64 },
     Report { observed_generation: u64, status: VolumeStatus },
     Remove,
 }
@@ -138,6 +139,15 @@ pub fn plan_volume(observation: &VolumeObservation) -> Vec<VolumeAction> {
     let Some(provisioned) = &volume.status.provisioned else {
         return plan_provisioning(volume, observation);
     };
+    if provisioned.size_bytes < volume.specification.size_bytes()
+        && let Some(backend) = &observation.backend
+    {
+        return vec![VolumeAction::Grow {
+            backend: NamedProvider::of(backend),
+            provisioned: provisioned.clone(),
+            size_bytes: volume.specification.size_bytes(),
+        }];
+    }
     let keeps_current_user =
         volume.status.attached_to.as_ref().is_some_and(|current| observation.users.contains(current));
     let attached_to = if keeps_current_user {
@@ -243,6 +253,16 @@ impl Controller for VolumeController {
                 self.storage.provider(&backend)?.delete_volume(&provisioned).await?;
                 remove::<Volume>(store, key).await?;
             }
+            VolumeAction::Grow { backend, provisioned, size_bytes } => {
+                let grown = self.storage.provider(&backend)?.grow_volume(&provisioned, size_bytes).await?;
+                update_status::<Volume>(store, key, |current| {
+                    let is_same_volume = current.status.provisioned.as_ref() == Some(&provisioned);
+                    is_same_volume
+                        .then(|| VolumeStatus { provisioned: Some(grown.clone()), ..current.status.clone() })
+                })
+                .await?;
+                tracing::info!(volume = %key.name, size_bytes, "a volume grew");
+            }
             VolumeAction::Report { observed_generation, status } => {
                 update_status::<Volume>(store, key, |current| {
                     let merged =
@@ -317,6 +337,7 @@ mod tests {
                 size_gibibytes: 1,
                 backend: name("local"),
                 source_image: source_image.map(name),
+                qos: None,
             },
             status: VolumeStatus::default(),
         }
@@ -337,7 +358,7 @@ mod tests {
             phase: VolumePhase::Available,
             provisioned: Some(ProvisionedVolume {
                 identifier: String::from("data"),
-                size_bytes: 1,
+                size_bytes: 1 << 30,
                 node: None,
             }),
             attached_to: None,
@@ -377,6 +398,17 @@ mod tests {
         assert!(matches!(
             plan_volume(&cloned).as_slice(),
             [VolumeAction::Provision { request, .. }] if request.source_image.is_some()
+        ));
+    }
+
+    #[test]
+    fn a_volume_whose_size_was_raised_grows_its_backing_volume() {
+        let mut grown = provisioned(volume(None));
+        grown.specification.size_gibibytes = 3;
+        let actions = plan_volume(&observation(grown));
+        assert!(matches!(
+            actions.as_slice(),
+            [VolumeAction::Grow { size_bytes, provisioned, .. }] if *size_bytes == 3 << 30 && provisioned.size_bytes == 1 << 30
         ));
     }
 

@@ -5,6 +5,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use amafu_domain::NodeName;
+use amafu_domain::kinds::volume::VolumeQos;
 use libublk::ctrl::{UblkCtrl, UblkCtrlBuilder};
 use libublk::helpers::IoBuf;
 use libublk::io::{UblkDev, UblkQueue};
@@ -15,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::client::ExtentClient;
+use crate::qos::VolumeLimiter;
 use crate::transport::{NodeIdentity, StorageTransport};
 
 pub const VOLUME_DEVICE_COMMAND: &str = "volume-device";
@@ -26,6 +28,8 @@ const SECTOR_SHIFT: u32 = 9;
 const NO_SUCH_OPERATION: i32 = -22;
 const INPUT_OUTPUT_ERROR: i32 = -5;
 const NEW_DEVICE: i32 = -1;
+const DISCARD_GRANULARITY: u32 = 4 * 1024 * 1024;
+const LIMITS_CHECK: std::time::Duration = std::time::Duration::from_secs(1);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VolumeDevice {
@@ -38,6 +42,8 @@ pub struct VolumeDevice {
     pub state_file: PathBuf,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recover_device: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub qos: Option<VolumeQos>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,6 +55,42 @@ pub struct DeviceState {
     pub size_bytes: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device_id: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub qos: Option<VolumeQos>,
+}
+
+#[must_use]
+pub fn limits_file(state_file: &Path) -> PathBuf {
+    state_file.with_extension("limits")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LimitsRecord {
+    pub limits: Option<VolumeQos>,
+}
+
+fn read_limits(path: &Path) -> Option<LimitsRecord> {
+    serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+}
+
+async fn follow_limits(limiter: Arc<VolumeLimiter>, state_file: PathBuf) {
+    let mut checks = tokio::time::interval(LIMITS_CHECK);
+    loop {
+        checks.tick().await;
+        let Some(LimitsRecord { limits }) = read_limits(&limits_file(&state_file)) else {
+            continue;
+        };
+        if limiter.limits() == limits {
+            continue;
+        }
+        limiter.set(limits, std::time::Instant::now());
+        let state: Option<DeviceState> =
+            std::fs::read(&state_file).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok());
+        if let Some(state) = state {
+            record_state(&state_file, &DeviceState { qos: limits, ..state });
+        }
+        tracing::info!(?limits, "the volume's limits changed");
+    }
 }
 
 #[derive(Clone)]
@@ -56,6 +98,7 @@ struct Backing {
     client: Arc<ExtentClient>,
     runtime: tokio::runtime::Handle,
     volume: Uuid,
+    limiter: Arc<VolumeLimiter>,
 }
 
 impl Backing {
@@ -65,7 +108,15 @@ impl Backing {
         let length = u64::from(request.nr_sectors) << SECTOR_SHIFT;
         let bytes = usize::try_from(length).unwrap_or_default();
         let answered = i32::try_from(length).unwrap_or(INPUT_OUTPUT_ERROR);
-        match request.op_flags & 0xff {
+        let operation = request.op_flags & 0xff;
+        if operation != libublk::sys::UBLK_IO_OP_FLUSH {
+            let moves_data =
+                matches!(operation, libublk::sys::UBLK_IO_OP_READ | libublk::sys::UBLK_IO_OP_WRITE);
+            let cost = if moves_data { length } else { 0 };
+            let limiter = Arc::clone(&self.limiter);
+            let _ = self.runtime.spawn(async move { limiter.admit(cost).await }).await;
+        }
+        match operation {
             libublk::sys::UBLK_IO_OP_READ => {
                 let (client, volume) = (Arc::clone(&self.client), self.volume);
                 match self.runtime.spawn(async move { client.read(volume, offset, length).await }).await {
@@ -87,6 +138,22 @@ impl Backing {
                     Ok(Ok(())) => answered,
                     Ok(Err(failure)) => {
                         tracing::error!(%failure, offset, length, "a volume write failed");
+                        INPUT_OUTPUT_ERROR
+                    }
+                    Err(_) => INPUT_OUTPUT_ERROR,
+                }
+            }
+            libublk::sys::UBLK_IO_OP_DISCARD | libublk::sys::UBLK_IO_OP_WRITE_ZEROES => {
+                let (client, volume) = (Arc::clone(&self.client), self.volume);
+                let must_zero = operation == libublk::sys::UBLK_IO_OP_WRITE_ZEROES;
+                match self
+                    .runtime
+                    .spawn(async move { client.discard(volume, offset, length, must_zero).await })
+                    .await
+                {
+                    Ok(Ok(())) => answered,
+                    Ok(Err(failure)) => {
+                        tracing::error!(%failure, offset, length, "discarding volume blocks failed");
                         INPUT_OUTPUT_ERROR
                     }
                     Err(_) => INPUT_OUTPUT_ERROR,
@@ -186,7 +253,7 @@ fn serve_queue(queue_number: u16, device: &UblkDev, backing: &Backing) {
     }));
 }
 
-fn record_state(path: &Path, state: &DeviceState) {
+pub fn record_state(path: &Path, state: &DeviceState) {
     let written = serde_json::to_vec(state)
         .map_err(std::io::Error::other)
         .and_then(|bytes| std::fs::write(path.with_extension("new"), bytes))
@@ -194,6 +261,11 @@ fn record_state(path: &Path, state: &DeviceState) {
     if let Err(error) = written {
         tracing::error!(%error, "the volume device state cannot be recorded");
     }
+}
+
+#[must_use]
+pub fn device_records_directory() -> PathBuf {
+    PathBuf::from(UblkCtrl::run_dir())
 }
 
 #[must_use]
@@ -251,7 +323,9 @@ pub fn serve_volume_device(device: &VolumeDevice) -> Result<(), String> {
             }
         }
     });
-    let backing = Backing { client, runtime: runtime.handle().clone(), volume: device.volume };
+    let limiter = Arc::new(VolumeLimiter::new(device.qos, std::time::Instant::now()));
+    runtime.spawn(follow_limits(Arc::clone(&limiter), device.state_file.clone()));
+    let backing = Backing { client, runtime: runtime.handle().clone(), volume: device.volume, limiter };
     let size_bytes = device.size_bytes;
     let announced = device.clone();
     let served = control.run_target(
@@ -259,6 +333,15 @@ pub fn serve_volume_device(device: &VolumeDevice) -> Result<(), String> {
             dev.set_default_params(size_bytes);
             dev.tgt.params.basic.logical_bs_shift = LOGICAL_BLOCK_SHIFT;
             dev.tgt.params.basic.attrs = 0;
+            dev.tgt.params.types |= libublk::sys::UBLK_PARAM_TYPE_DISCARD;
+            dev.tgt.params.discard = libublk::sys::ublk_param_discard {
+                discard_alignment: 0,
+                discard_granularity: DISCARD_GRANULARITY,
+                max_discard_sectors: DISCARD_GRANULARITY >> SECTOR_SHIFT,
+                max_write_zeroes_sectors: DISCARD_GRANULARITY >> SECTOR_SHIFT,
+                max_discard_segments: 1,
+                reserved0: 0,
+            };
             Ok(())
         },
         move |queue_number, dev: &UblkDev| serve_queue(queue_number, dev, &backing),
@@ -270,6 +353,7 @@ pub fn serve_volume_device(device: &VolumeDevice) -> Result<(), String> {
                 volume: announced.volume,
                 size_bytes: announced.size_bytes,
                 device_id: i32::try_from(control.dev_info().dev_id).ok(),
+                qos: announced.qos,
             };
             tracing::info!(device = %state.device.display(), volume = %state.volume, "the volume device is ready");
             record_state(&announced.state_file, &state);

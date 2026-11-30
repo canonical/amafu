@@ -20,6 +20,11 @@ impl Response {
 }
 
 #[must_use]
+pub fn get_request(path: &str) -> String {
+    format!("GET {path} HTTP/1.1\r\nHost: localhost\r\n\r\n")
+}
+
+#[must_use]
 pub fn put_request(path: &str, body: &str) -> String {
     format!(
         "PUT {path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",

@@ -137,6 +137,7 @@ impl StorageProvider for FakeProvider {
                 backend: self.key.clone(),
                 volume: volume.identifier.clone(),
                 size_bytes: volume.size_bytes,
+                qos: None,
             },
         })
     }

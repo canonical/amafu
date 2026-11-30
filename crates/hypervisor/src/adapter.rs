@@ -407,6 +407,16 @@ impl Hypervisor for CloudHypervisor {
         Ok(())
     }
 
+    async fn resize_disk(&self, vm_id: &ObjectId, disk: &Path, size_bytes: u64) -> Result<(), ActionError> {
+        let directory = self.settings.runtime.vm(vm_id);
+        if !is_alive(&directory) {
+            return Err(ActionError::retryable("the VM process is not running"));
+        }
+        crate::disk_resize::resize(&directory.api_socket(), disk, size_bytes)
+            .await
+            .map_err(io_failure("resizing a disk of the running VM"))
+    }
+
     async fn stop(&self, vm_id: &ObjectId, grace_period: Duration) -> Result<(), ActionError> {
         let directory = self.settings.runtime.vm(vm_id);
         if !directory.path().exists() {

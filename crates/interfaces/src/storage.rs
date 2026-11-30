@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use amafu_domain::kinds::storage_backend::NamedProvider;
 use amafu_domain::kinds::volume::ProvisionedVolume;
+use amafu_domain::kinds::volume::VolumeQos;
 use amafu_domain::{NodeName, ObjectId};
 use serde::{Deserialize, Serialize};
 
@@ -33,7 +34,7 @@ pub enum AttachTarget {
     NfsFile { server: String, export: String, file: String },
     NvmeTcp { qualified_name: String, addresses: Vec<SocketAddrV4> },
     Rbd { monitors: Vec<SocketAddrV4>, pool: String, image: String, user: String, key: String },
-    Distributed { backend: String, volume: String, size_bytes: u64 },
+    Distributed { backend: String, volume: String, size_bytes: u64, qos: Option<VolumeQos> },
 }
 
 impl AttachTarget {
@@ -56,6 +57,14 @@ pub trait StorageProvider: Send + Sync {
     async fn create_volume(&self, request: &VolumeRequest) -> Result<ProvisionedVolume, ActionError>;
 
     async fn delete_volume(&self, volume: &ProvisionedVolume) -> Result<(), ActionError>;
+
+    async fn grow_volume(
+        &self,
+        _volume: &ProvisionedVolume,
+        _size_bytes: u64,
+    ) -> Result<ProvisionedVolume, ActionError> {
+        Err(ActionError::invalid("this backend cannot grow volumes"))
+    }
 
     async fn export_to_node(
         &self,
@@ -83,6 +92,10 @@ pub trait VolumeAttacher: Send + Sync {
     async fn attach(&self, target: &AttachTarget) -> Result<PathBuf, ActionError>;
 
     async fn detach(&self, target: &AttachTarget) -> Result<(), ActionError>;
+
+    async fn adjust(&self, _target: &AttachTarget) -> Result<(), ActionError> {
+        Err(ActionError::invalid("this attacher cannot change an attached volume"))
+    }
 
     async fn attached(&self) -> Result<Vec<(AttachTarget, PathBuf)>, ActionError>;
 }
