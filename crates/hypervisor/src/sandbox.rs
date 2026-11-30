@@ -135,6 +135,11 @@ pub struct ServiceLimits {
     pub processes: u32,
 }
 
+#[must_use]
+pub fn service_cgroup_of(name: &str) -> PathBuf {
+    Path::new(CGROUP_ROOT).join(SERVICE_SLICE).join(name)
+}
+
 pub fn create_service_cgroup(name: &str, limits: ServiceLimits) -> io::Result<PathBuf> {
     let slice = Path::new(CGROUP_ROOT).join(SERVICE_SLICE);
     create_slice(&slice)?;
@@ -307,6 +312,15 @@ pub fn enter_with(restrictions: &Restrictions, sockets: SocketFamilies) -> Resul
         seccompiler::apply_filter(&program).map_err(|error| SandboxError::SystemCalls(error.to_string()))?;
     }
     Ok(())
+}
+
+pub fn confine_with_io_uring(
+    restrictions: &Restrictions,
+    sockets: SocketFamilies,
+) -> Result<(), SandboxError> {
+    restrict_filesystem(restrictions)?;
+    seccompiler::apply_filter(&forbidden_system_calls_filter(sockets)?)
+        .map_err(|error| SandboxError::SystemCalls(error.to_string()))
 }
 
 #[must_use]

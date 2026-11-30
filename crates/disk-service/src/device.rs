@@ -196,6 +196,11 @@ fn record_state(path: &Path, state: &DeviceState) {
     }
 }
 
+#[must_use]
+pub fn cgroup_name(volume: Uuid) -> String {
+    format!("volume-device-{volume}")
+}
+
 pub fn serve_volume_device(device: &VolumeDevice) -> Result<(), String> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(4)

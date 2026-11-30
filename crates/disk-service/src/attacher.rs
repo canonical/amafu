@@ -24,6 +24,7 @@ pub struct DistributedAttacher {
     node: NodeName,
     identity: NodeIdentity,
     store: Arc<dyn Store>,
+    cgroup_of: fn(Uuid) -> PathBuf,
 }
 
 fn failure(reason: impl std::fmt::Display) -> ActionError {
@@ -57,8 +58,14 @@ impl DistributedAttacher {
         node: NodeName,
         identity: NodeIdentity,
         store: Arc<dyn Store>,
+        cgroup_of: fn(Uuid) -> PathBuf,
     ) -> Self {
-        Self { executable, state_directory, node, identity, store }
+        Self { executable, state_directory, node, identity, store, cgroup_of }
+    }
+
+    fn forget(&self, volume: Uuid) {
+        let _ = std::fs::remove_file(self.state_file(volume));
+        let _ = std::fs::remove_dir((self.cgroup_of)(volume));
     }
 
     fn state_file(&self, volume: Uuid) -> PathBuf {
@@ -186,7 +193,7 @@ impl VolumeAttacher for DistributedAttacher {
             })?;
         }
         let Some(state) = recorded.filter(|state| is_running(state.process_id)) else {
-            let _ = std::fs::remove_file(self.state_file(volume));
+            self.forget(volume);
             return Ok(());
         };
         let process = rustix::process::Pid::from_raw(i32::try_from(state.process_id).map_err(failure)?)
@@ -199,7 +206,7 @@ impl VolumeAttacher for DistributedAttacher {
             }
             tokio::time::sleep(POLL).await;
         }
-        let _ = std::fs::remove_file(self.state_file(volume));
+        self.forget(volume);
         Ok(())
     }
 
