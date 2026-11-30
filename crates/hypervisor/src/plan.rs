@@ -14,10 +14,15 @@ const QCOW2_MAGIC: &[u8; 4] = b"QFI\xfb";
 pub enum DiskFormat {
     Raw,
     Qcow2,
+    Device,
 }
 
 impl DiskFormat {
     pub fn of(path: &Path) -> std::io::Result<Self> {
+        use std::os::unix::fs::FileTypeExt;
+        if std::fs::metadata(path)?.file_type().is_block_device() {
+            return Ok(Self::Device);
+        }
         let mut magic = [0_u8; 4];
         let mut file = std::fs::File::open(path)?;
         let is_qcow2 = file.read_exact(&mut magic).is_ok() && &magic == QCOW2_MAGIC;
@@ -26,8 +31,15 @@ impl DiskFormat {
 
     fn image_type(self) -> &'static str {
         match self {
-            Self::Raw => "raw",
+            Self::Raw | Self::Device => "raw",
             Self::Qcow2 => "qcow2",
+        }
+    }
+
+    fn caching(self) -> &'static str {
+        match self {
+            Self::Device => ",direct=on",
+            Self::Raw | Self::Qcow2 => "",
         }
     }
 }
@@ -80,10 +92,11 @@ impl VmProcessPlan {
             .zip(&self.disk_formats)
             .map(|(disk, format)| {
                 format!(
-                    "path={},readonly={},image_type={},backing_files=on",
+                    "path={},readonly={},image_type={},backing_files=on{}",
                     disk.path.display(),
                     toggle(disk.is_read_only),
-                    format.image_type()
+                    format.image_type(),
+                    format.caching()
                 )
             })
             .collect()
@@ -167,6 +180,16 @@ mod tests {
         std::fs::write(&raw, b"\x00").unwrap();
         assert_eq!(DiskFormat::of(&qcow2).unwrap(), DiskFormat::Qcow2);
         assert_eq!(DiskFormat::of(&raw).unwrap(), DiskFormat::Raw);
+    }
+
+    #[test]
+    fn a_block_device_bypasses_the_host_page_cache() {
+        let mut plan = example_plan();
+        plan.disk_formats[1] = DiskFormat::Device;
+        assert_eq!(
+            plan.disk_options()[1],
+            "path=/images/seed.raw,readonly=on,image_type=raw,backing_files=on,direct=on"
+        );
     }
 
     #[test]
