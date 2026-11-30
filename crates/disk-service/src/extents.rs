@@ -14,6 +14,10 @@ const MAGIC: &[u8; 8] = b"AMAFUEXT";
 const NEVER_WRITTEN: u32 = 0;
 const CHECKSUMS_START: usize = 40;
 const HEADER_CHECKSUM_AT: usize = CHECKSUMS_START + BLOCKS * 4;
+const LABEL_AT: usize = HEADER_CHECKSUM_AT + 4;
+const FROZEN_AT: usize = LABEL_AT + 8;
+const GENERATION_CHECKSUM_AT: usize = FROZEN_AT + 1;
+const GENERATION_END: usize = GENERATION_CHECKSUM_AT + 4;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ExtentError {
@@ -31,14 +35,23 @@ pub enum ExtentError {
 struct Slot {
     number: u64,
     version: u64,
+    label: u64,
+    is_frozen: bool,
     checksums: Vec<u32>,
 }
 
 #[derive(Debug, Default)]
 struct Index {
     by_extent: BTreeMap<ExtentAddress, Slot>,
+    frozen: BTreeMap<(ExtentAddress, u64), Slot>,
     free: BTreeSet<u64>,
     slots: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct FrozenCopy {
+    pub extent: ExtentAddress,
+    pub label: u64,
 }
 
 pub struct ExtentStore {
@@ -67,7 +80,24 @@ fn encode_header(extent: ExtentAddress, slot: &Slot) -> Vec<u8> {
     }
     let checksum = crc32fast::hash(&header[..HEADER_CHECKSUM_AT]);
     header[HEADER_CHECKSUM_AT..HEADER_CHECKSUM_AT + 4].copy_from_slice(&checksum.to_le_bytes());
+    if slot.label != 0 || slot.is_frozen {
+        header[LABEL_AT..FROZEN_AT].copy_from_slice(&slot.label.to_le_bytes());
+        header[FROZEN_AT] = u8::from(slot.is_frozen);
+        let checksum = crc32fast::hash(&header[LABEL_AT..GENERATION_CHECKSUM_AT]);
+        header[GENERATION_CHECKSUM_AT..GENERATION_END].copy_from_slice(&checksum.to_le_bytes());
+    }
     header
+}
+
+fn decode_generation(header: &[u8]) -> Option<(u64, bool)> {
+    if header[LABEL_AT..GENERATION_END].iter().all(|byte| *byte == 0) {
+        return Some((0, false));
+    }
+    let stored = u32::from_le_bytes(number_at(header, GENERATION_CHECKSUM_AT));
+    if crc32fast::hash(&header[LABEL_AT..GENERATION_CHECKSUM_AT]) != stored {
+        return None;
+    }
+    Some((u64::from_le_bytes(number_at(header, LABEL_AT)), header[FROZEN_AT] != 0))
 }
 
 fn number_at<const N: usize>(bytes: &[u8], start: usize) -> [u8; N] {
@@ -92,7 +122,8 @@ fn decode_header(header: &[u8], number: u64) -> Option<(ExtentAddress, Slot)> {
     let checksums = (0..BLOCKS)
         .map(|position| u32::from_le_bytes(number_at(header, CHECKSUMS_START + position * 4)))
         .collect();
-    Some((extent, Slot { number, version, checksums }))
+    let (label, is_frozen) = decode_generation(header)?;
+    Some((extent, Slot { number, version, label, is_frozen, checksums }))
 }
 
 fn blocks_of(offset: u64, length: u64) -> Result<std::ops::Range<usize>, ExtentError> {
@@ -117,6 +148,9 @@ impl ExtentStore {
         for number in 0..slots {
             file.read_exact_at(&mut header, slot_offset(number))?;
             match decode_header(&header, number) {
+                Some((extent, slot)) if slot.is_frozen => {
+                    index.frozen.insert((extent, slot.label), slot);
+                }
                 Some((extent, slot)) => {
                     index.by_extent.insert(extent, slot);
                 }
@@ -154,9 +188,46 @@ impl ExtentStore {
     }
 
     pub fn read(&self, extent: ExtentAddress, offset: u64, length: u64) -> Result<Vec<u8>, ExtentError> {
+        let slot = self.index().by_extent.get(&extent).cloned();
+        self.read_slot(slot, offset, length)
+    }
+
+    pub fn read_as_of(
+        &self,
+        extent: ExtentAddress,
+        snapshot: u64,
+        offset: u64,
+        length: u64,
+    ) -> Result<Vec<u8>, ExtentError> {
+        let slot = {
+            let index = self.index();
+            let live = index.by_extent.get(&extent).filter(|slot| slot.label < snapshot);
+            let frozen =
+                index.frozen.range((extent, 0)..(extent, snapshot)).next_back().map(|(_, slot)| slot);
+            [live, frozen].into_iter().flatten().max_by_key(|slot| slot.label).cloned()
+        };
+        self.read_slot(slot, offset, length)
+    }
+
+    #[must_use]
+    pub fn label(&self, extent: ExtentAddress) -> Option<u64> {
+        self.index().by_extent.get(&extent).map(|slot| slot.label)
+    }
+
+    #[must_use]
+    pub fn frozen_copies(&self, keep: impl Fn(&ExtentAddress) -> bool) -> Vec<FrozenCopy> {
+        self.index()
+            .frozen
+            .keys()
+            .filter(|(extent, _)| keep(extent))
+            .map(|(extent, label)| FrozenCopy { extent: *extent, label: *label })
+            .collect()
+    }
+
+    fn read_slot(&self, slot: Option<Slot>, offset: u64, length: u64) -> Result<Vec<u8>, ExtentError> {
         let blocks = blocks_of(offset, length)?;
         let mut data = vec![0_u8; usize::try_from(length).map_err(|_| ExtentError::Unaligned)?];
-        let Some(slot) = self.index().by_extent.get(&extent).cloned() else {
+        let Some(slot) = slot else {
             return Ok(data);
         };
         self.file.read_exact_at(&mut data, slot_offset(slot.number) + HEADER_BYTES + offset)?;
@@ -179,14 +250,41 @@ impl ExtentStore {
             return Ok(slot.clone());
         }
         let number = index.free.pop_first().ok_or(ExtentError::Full)?;
-        Ok(Slot { number, version: 0, checksums: vec![NEVER_WRITTEN; BLOCKS] })
+        Ok(Slot { number, version: 0, label: 0, is_frozen: false, checksums: vec![NEVER_WRITTEN; BLOCKS] })
     }
 
     fn commit(&self, extent: ExtentAddress, slot: Slot) -> Result<(), ExtentError> {
         self.file.write_all_at(&encode_header(extent, &slot), slot_offset(slot.number))?;
         self.file.sync_data()?;
-        self.index().by_extent.insert(extent, slot);
+        let mut index = self.index();
+        if slot.is_frozen {
+            index.frozen.insert((extent, slot.label), slot);
+        } else {
+            index.by_extent.insert(extent, slot);
+        }
         Ok(())
+    }
+
+    fn freeze_before(&self, extent: ExtentAddress, generation: u64) -> Result<(), ExtentError> {
+        let Some(live) = self.index().by_extent.get(&extent).cloned() else {
+            return Ok(());
+        };
+        if live.label >= generation {
+            return Ok(());
+        }
+        let already_frozen = self.index().frozen.contains_key(&(extent, live.label));
+        if !already_frozen {
+            let number = self.index().free.pop_first().ok_or(ExtentError::Full)?;
+            let mut data = vec![0_u8; usize::try_from(EXTENT_BYTES).unwrap_or_default()];
+            self.file.read_exact_at(&mut data, slot_offset(live.number) + HEADER_BYTES)?;
+            self.file.write_all_at(&data, slot_offset(number) + HEADER_BYTES)?;
+            let frozen = Slot { number, is_frozen: true, ..live.clone() };
+            if let Err(error) = self.commit(extent, frozen) {
+                self.index().free.insert(number);
+                return Err(error);
+            }
+        }
+        self.commit(extent, Slot { label: generation, ..live })
     }
 
     pub fn write(
@@ -196,8 +294,21 @@ impl ExtentStore {
         data: &[u8],
         version: u64,
     ) -> Result<(), ExtentError> {
+        self.write_in(extent, offset, data, version, 0)
+    }
+
+    pub fn write_in(
+        &self,
+        extent: ExtentAddress,
+        offset: u64,
+        data: &[u8],
+        version: u64,
+        generation: u64,
+    ) -> Result<(), ExtentError> {
         let blocks = blocks_of(offset, data.len() as u64)?;
+        self.freeze_before(extent, generation)?;
         let mut slot = self.slot_for(extent)?;
+        slot.label = slot.label.max(generation);
         self.file.write_all_at(data, slot_offset(slot.number) + HEADER_BYTES + offset)?;
         let block_bytes = usize::try_from(BLOCK_BYTES).unwrap_or_default();
         for (position, block) in blocks.zip(data.chunks(block_bytes)) {
@@ -231,6 +342,40 @@ impl ExtentStore {
             .collect();
         slot.version = version;
         self.commit(extent, slot)
+    }
+
+    pub fn discard_in(
+        &self,
+        extent: ExtentAddress,
+        version: u64,
+        generation: u64,
+    ) -> Result<(), ExtentError> {
+        let has_snapshots = self.index().by_extent.get(&extent).is_some_and(|live| live.label < generation)
+            || self.index().frozen.range((extent, 0)..=(extent, u64::MAX)).next().is_some();
+        if !has_snapshots {
+            return self.delete(extent);
+        }
+        self.freeze_before(extent, generation)?;
+        let mut slot = self.slot_for(extent)?;
+        slot.checksums = vec![NEVER_WRITTEN; BLOCKS];
+        slot.version = version;
+        slot.label = slot.label.max(generation);
+        self.commit(extent, slot)
+    }
+
+    pub fn forget_frozen(&self, copy: FrozenCopy) -> Result<(), ExtentError> {
+        let Some(slot) = self.index().frozen.get(&(copy.extent, copy.label)).cloned() else {
+            return Ok(());
+        };
+        self.file.write_all_at(
+            &vec![0_u8; usize::try_from(HEADER_BYTES).unwrap_or_default()],
+            slot_offset(slot.number),
+        )?;
+        self.file.sync_data()?;
+        let mut index = self.index();
+        index.frozen.remove(&(copy.extent, copy.label));
+        index.free.insert(slot.number);
+        Ok(())
     }
 
     pub fn delete(&self, extent: ExtentAddress) -> Result<(), ExtentError> {
@@ -344,6 +489,46 @@ mod tests {
         assert_eq!(copy.version(extent(0)), Some(4));
         assert_eq!(copy.read(extent(0), 2 * BLOCK_BYTES, BLOCK_BYTES).unwrap(), block(3));
         assert_eq!(copy.inventory(|_| true), vec![(extent(0), 4)]);
+    }
+
+    #[test]
+    fn a_write_after_a_snapshot_freezes_the_old_contents_for_it() {
+        let disk = disk(4);
+        let store = ExtentStore::open(disk.path()).unwrap();
+        store.write_in(extent(0), 0, &block(1), 1, 0).unwrap();
+        store.write_in(extent(0), 0, &block(2), 2, 0).unwrap();
+        store.write_in(extent(0), 0, &block(3), 3, 1).unwrap();
+        store.write_in(extent(0), 0, &block(4), 4, 1).unwrap();
+        store.write_in(extent(0), 0, &block(5), 5, 3).unwrap();
+        assert_eq!(store.read(extent(0), 0, BLOCK_BYTES).unwrap(), block(5));
+        assert_eq!(store.read_as_of(extent(0), 1, 0, BLOCK_BYTES).unwrap(), block(2));
+        assert_eq!(store.read_as_of(extent(0), 2, 0, BLOCK_BYTES).unwrap(), block(4));
+        assert_eq!(store.read_as_of(extent(0), 3, 0, BLOCK_BYTES).unwrap(), block(4));
+        assert_eq!(store.read_as_of(extent(0), 4, 0, BLOCK_BYTES).unwrap(), block(5));
+        assert_eq!(store.read_as_of(extent(1), 1, 0, BLOCK_BYTES).unwrap(), block(0));
+        assert_eq!(store.usage(), (4, 1));
+        let reopened = ExtentStore::open(disk.path()).unwrap();
+        assert_eq!(reopened.read_as_of(extent(0), 2, 0, BLOCK_BYTES).unwrap(), block(4));
+        assert_eq!(reopened.label(extent(0)), Some(3));
+        assert_eq!(
+            reopened.frozen_copies(|_| true),
+            vec![FrozenCopy { extent: extent(0), label: 0 }, FrozenCopy { extent: extent(0), label: 1 }]
+        );
+    }
+
+    #[test]
+    fn a_discard_after_a_snapshot_keeps_the_snapshot_and_reads_as_zeros_now() {
+        let disk = disk(3);
+        let store = ExtentStore::open(disk.path()).unwrap();
+        store.write_in(extent(0), 0, &block(6), 1, 0).unwrap();
+        store.discard_in(extent(0), 2, 1).unwrap();
+        assert_eq!(store.read(extent(0), 0, BLOCK_BYTES).unwrap(), block(0));
+        assert_eq!(store.read_as_of(extent(0), 1, 0, BLOCK_BYTES).unwrap(), block(6));
+        store.forget_frozen(FrozenCopy { extent: extent(0), label: 0 }).unwrap();
+        assert_eq!(store.read_as_of(extent(0), 1, 0, BLOCK_BYTES).unwrap(), block(0));
+        store.write_in(extent(1), 0, &block(1), 1, 0).unwrap();
+        store.discard_in(extent(1), 2, 0).unwrap();
+        assert_eq!(store.version(extent(1)), None);
     }
 
     #[test]
