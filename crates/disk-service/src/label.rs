@@ -1,10 +1,12 @@
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::os::unix::fs::FileExt;
 use std::path::Path;
 
 use amafu_domain::kinds::block_device::DiskId;
 use amafu_domain::{ObjectId, ObjectName};
 use serde::{Deserialize, Serialize};
+
+use crate::extents::{DATA_START, SLOT_BYTES, space_of};
 
 pub const LABEL_BYTES: usize = 4096;
 const MAGIC: &[u8; 8] = b"AMAFUDSK";
@@ -71,29 +73,80 @@ pub fn decode(block: &[u8]) -> Result<DiskLabel, LabelError> {
     serde_json::from_slice(body).map_err(|_| LabelError::Damaged)
 }
 
-pub fn read_label(device: &Path) -> Result<Option<DiskLabel>, LabelError> {
+#[must_use]
+pub fn backup_offset(device_bytes: u64) -> Option<u64> {
+    let slots = device_bytes.saturating_sub(DATA_START) / SLOT_BYTES;
+    let start = DATA_START + slots * SLOT_BYTES;
+    (device_bytes >= start + LABEL_BYTES as u64).then_some(start)
+}
+
+fn read_block(file: &File, offset: u64) -> Result<Vec<u8>, LabelError> {
     let mut block = vec![0_u8; LABEL_BYTES];
-    File::open(device)?.read_exact(&mut block)?;
-    if !has_label(&block) {
+    file.read_exact_at(&mut block, offset)?;
+    Ok(block)
+}
+
+fn write_block(file: &File, offset: u64, block: &[u8]) -> Result<(), LabelError> {
+    file.write_all_at(block, offset)?;
+    Ok(())
+}
+
+pub fn read_label(device: &Path) -> Result<Option<DiskLabel>, LabelError> {
+    let file = std::fs::OpenOptions::new().read(true).open(device)?;
+    let primary = read_block(&file, 0)?;
+    if !has_label(&primary) {
         return Ok(None);
     }
-    decode(&block).map(Some)
+    if let Ok(label) = decode(&primary) {
+        return Ok(Some(label));
+    }
+    let backup = backup_offset(space_of(device, &file))
+        .map(|offset| read_block(&file, offset))
+        .transpose()?
+        .ok_or(LabelError::Damaged)?;
+    let label = decode(&backup)?;
+    let writable = std::fs::OpenOptions::new().write(true).open(device)?;
+    write_block(&writable, 0, &backup)?;
+    writable.sync_all()?;
+    tracing::warn!(device = %device.display(), "a damaged disk label was restored from its backup copy");
+    Ok(Some(label))
+}
+
+fn write_everywhere(device: &Path, block: &[u8]) -> Result<(), LabelError> {
+    let file = std::fs::OpenOptions::new().read(true).write(true).open(device)?;
+    write_block(&file, 0, block)?;
+    if let Some(offset) = backup_offset(space_of(device, &file)) {
+        write_block(&file, offset, block)?;
+    }
+    file.sync_all()?;
+    Ok(())
 }
 
 pub fn write_label(device: &Path, label: &DiskLabel) -> Result<(), LabelError> {
-    let mut file = std::fs::OpenOptions::new().write(true).open(device)?;
-    file.seek(SeekFrom::Start(0))?;
-    file.write_all(&encode(label))?;
-    file.sync_all()?;
-    Ok(())
+    write_everywhere(device, &encode(label))
 }
 
 pub fn erase_label(device: &Path) -> Result<(), LabelError> {
-    let mut file = std::fs::OpenOptions::new().write(true).open(device)?;
-    file.seek(SeekFrom::Start(0))?;
-    file.write_all(&vec![0_u8; LABEL_BYTES])?;
+    write_everywhere(device, &vec![0_u8; LABEL_BYTES])
+}
+
+pub fn ensure_backup(device: &Path) -> Result<bool, LabelError> {
+    let file = std::fs::OpenOptions::new().read(true).write(true).open(device)?;
+    let Some(offset) = backup_offset(space_of(device, &file)) else {
+        return Ok(false);
+    };
+    let primary = read_block(&file, 0)?;
+    if decode(&primary).is_err() || read_block(&file, offset)? == primary {
+        return Ok(false);
+    }
+    write_block(&file, offset, &primary)?;
     file.sync_all()?;
-    Ok(())
+    Ok(true)
+}
+
+#[must_use]
+pub fn is_understood(label: &DiskLabel) -> bool {
+    label.format <= FORMAT
 }
 
 #[cfg(test)]
@@ -114,6 +167,56 @@ mod tests {
         assert_eq!(read_label(disk.path()).unwrap(), Some(written));
         erase_label(disk.path()).unwrap();
         assert_eq!(read_label(disk.path()).unwrap(), None);
+    }
+
+    #[test]
+    fn a_damaged_label_is_restored_from_its_backup_copy() {
+        let disk = tempfile::NamedTempFile::new().unwrap();
+        let size = DATA_START + 3 * SLOT_BYTES + 64 * 1024;
+        disk.as_file().set_len(size).unwrap();
+        let written = label();
+        write_label(disk.path(), &written).unwrap();
+        disk.as_file().write_all_at(&[0xff; 64], 100).unwrap();
+        assert_eq!(read_label(disk.path()).unwrap(), Some(written.clone()));
+        let mut restored = vec![0_u8; LABEL_BYTES];
+        disk.as_file().read_exact_at(&mut restored, 0).unwrap();
+        assert_eq!(decode(&restored).unwrap(), written);
+    }
+
+    #[test]
+    fn the_backup_copy_lives_where_no_extent_ever_goes() {
+        let size = DATA_START + 3 * SLOT_BYTES + 64 * 1024;
+        assert_eq!(backup_offset(size), Some(DATA_START + 3 * SLOT_BYTES));
+        assert_eq!(backup_offset(DATA_START + 3 * SLOT_BYTES + 100), None);
+    }
+
+    #[test]
+    fn an_erased_disk_keeps_no_backup_that_could_bring_the_label_back() {
+        let disk = tempfile::NamedTempFile::new().unwrap();
+        disk.as_file().set_len(DATA_START + 2 * SLOT_BYTES + 64 * 1024).unwrap();
+        write_label(disk.path(), &label()).unwrap();
+        erase_label(disk.path()).unwrap();
+        let mut backup = vec![0_u8; LABEL_BYTES];
+        disk.as_file().read_exact_at(&mut backup, DATA_START + 2 * SLOT_BYTES).unwrap();
+        assert!(!has_label(&backup));
+    }
+
+    #[test]
+    fn a_disk_labelled_before_backups_gets_one() {
+        let disk = tempfile::NamedTempFile::new().unwrap();
+        disk.as_file().set_len(DATA_START + 2 * SLOT_BYTES + 64 * 1024).unwrap();
+        disk.as_file().write_all_at(&encode(&label()), 0).unwrap();
+        assert!(ensure_backup(disk.path()).unwrap());
+        assert!(!ensure_backup(disk.path()).unwrap());
+        let mut backup = vec![0_u8; LABEL_BYTES];
+        disk.as_file().read_exact_at(&mut backup, DATA_START + 2 * SLOT_BYTES).unwrap();
+        assert!(decode(&backup).is_ok());
+    }
+
+    #[test]
+    fn a_label_from_a_newer_format_is_not_understood() {
+        assert!(is_understood(&label()));
+        assert!(!is_understood(&DiskLabel { format: FORMAT + 1, ..label() }));
     }
 
     #[test]

@@ -206,9 +206,12 @@ fn availability(
         Err(error) => return unavailable(format!("it cannot be read: {error}")),
     };
     if label::has_label(&block) {
-        return match label::decode(&block) {
-            Ok(found) => Availability::Labelled(found),
-            Err(_) => unavailable(String::from("it has a damaged Amafu label")),
+        return match label::read_label(&paths.dev.join(kernel_name)) {
+            Ok(Some(found)) if label::is_understood(&found) => Availability::Labelled(found),
+            Ok(Some(found)) => {
+                unavailable(format!("it was labelled by a newer Amafu, in disk format {}", found.format))
+            }
+            Ok(None) | Err(_) => unavailable(String::from("it has a damaged Amafu label")),
         };
     }
     match signature(&block) {

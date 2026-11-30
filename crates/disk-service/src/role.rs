@@ -106,6 +106,17 @@ impl DiskServiceRole {
 
     async fn start(&self, claimed: ClaimedDisk) -> Result<(), ActionError> {
         let path = claimed.path.clone();
+        let labelled = claimed.path.clone();
+        match tokio::task::spawn_blocking(move || crate::label::ensure_backup(&labelled)).await {
+            Ok(Ok(true)) => tracing::info!(device = %claimed.device, "the disk label now has a backup copy"),
+            Ok(Ok(false)) => {}
+            Ok(Err(error)) => {
+                tracing::warn!(%error, device = %claimed.device, "the disk label has no backup copy");
+            }
+            Err(error) => {
+                tracing::warn!(%error, device = %claimed.device, "the disk label has no backup copy");
+            }
+        }
         let extents = tokio::task::spawn_blocking(move || ExtentStore::open(&path))
             .await
             .map_err(ActionError::retryable)?

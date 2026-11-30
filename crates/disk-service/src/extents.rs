@@ -253,6 +253,11 @@ impl ExtentStore {
     }
 }
 
+#[must_use]
+pub fn space_of(path: &Path, file: &std::fs::File) -> u64 {
+    file.metadata().map(|metadata| metadata.len()).unwrap_or_default().max(device_size(path))
+}
+
 fn device_size(path: &Path) -> u64 {
     let Some(name) = std::fs::canonicalize(path)
         .ok()
