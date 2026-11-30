@@ -41,3 +41,4 @@ Each record states a decision that is hard to reverse, why it was taken, and wha
 | [0035](0035-the-dashboard-and-api-on-a-cluster-address.md) | The dashboard runs on the nodes; the dashboard and the API share one cluster address |
 | [0036](0036-built-in-distributed-block-storage.md) | A built-in distributed block store, written in Rust |
 | [0037](0037-dependable-operations-and-production-grade-distributed-storage.md) | Dependable operations first, then production-grade distributed storage (proposed) |
+| [0038](0038-surviving-a-store-wide-leader-loss.md) | Surviving a store-wide leader loss without fencing every node (proposed) |
