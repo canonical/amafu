@@ -32,6 +32,8 @@ pub fn timeout_for(path: &str) -> Duration {
     }
 }
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
+const LIVENESS_PING_INTERVAL: Duration = Duration::from_millis(500);
+const LIVENESS_PING_TIMEOUT: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct NodeIdentity {
@@ -92,6 +94,9 @@ impl StorageTransport {
             .resolve(node.as_str(), SocketAddr::V4(address))
             .http2_prior_knowledge()
             .connect_timeout(CONNECT_TIMEOUT)
+            .http2_keep_alive_interval(LIVENESS_PING_INTERVAL)
+            .http2_keep_alive_timeout(LIVENESS_PING_TIMEOUT)
+            .http2_keep_alive_while_idle(true)
             .build()
             .map_err(invalid)?;
         clients.insert(node.clone(), (address, client.clone()));

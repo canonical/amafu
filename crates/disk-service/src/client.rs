@@ -9,7 +9,7 @@ use amafu_domain::NodeName;
 use amafu_domain::kinds::block_device::DiskId;
 use amafu_domain::kinds::storage_placement::StoragePlacementSpecification;
 use bytes::Bytes;
-use futures::future::try_join_all;
+use futures::future::{select_ok, try_join_all};
 use reqwest::StatusCode;
 use uuid::Uuid;
 
@@ -81,23 +81,33 @@ impl ExtentClient {
     }
 
     pub async fn refresh(&self) -> Result<Placement, ClientFailure> {
-        let mut last = String::from("no storage node is known");
         let request = PlacementRequest { backend: &self.backend };
-        for (node, address) in self.known_nodes() {
-            match self.transport.send(&node, address, paths::PLACEMENT, None, &request, Bytes::new()).await {
-                Ok(reply) if reply.status == StatusCode::OK => {
-                    let placement: StoragePlacementSpecification = serde_json::from_slice(&reply.body)
-                        .map_err(|error| ClientFailure::Unavailable(error.to_string()))?;
-                    let placement = Arc::new(placement);
-                    *self.placement.write().unwrap_or_else(PoisonError::into_inner) =
-                        Some(Arc::clone(&placement));
-                    return Ok(placement);
-                }
-                Ok(reply) => last = format!("{node} answered {}", reply.status),
-                Err(error) => last = error.to_string(),
-            }
+        let asks: Vec<_> = self
+            .known_nodes()
+            .into_iter()
+            .map(|(node, address)| {
+                let request = &request;
+                Box::pin(async move {
+                    let reply = self
+                        .transport
+                        .send(&node, address, paths::PLACEMENT, None, request, Bytes::new())
+                        .await
+                        .map_err(|error| error.to_string())?;
+                    if reply.status != StatusCode::OK {
+                        return Err(format!("{node} answered {}", reply.status));
+                    }
+                    serde_json::from_slice::<StoragePlacementSpecification>(&reply.body)
+                        .map_err(|error| error.to_string())
+                })
+            })
+            .collect();
+        if asks.is_empty() {
+            return Err(ClientFailure::Unavailable(String::from("no storage node is known")));
         }
-        Err(ClientFailure::Unavailable(last))
+        let (placement, _) = select_ok(asks).await.map_err(ClientFailure::Unavailable)?;
+        let placement = Arc::new(placement);
+        *self.placement.write().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&placement));
+        Ok(placement)
     }
 
     fn known_nodes(&self) -> Vec<(NodeName, SocketAddrV4)> {
