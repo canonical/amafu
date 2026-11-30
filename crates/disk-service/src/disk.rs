@@ -13,7 +13,7 @@ use amafu_blockstore::rules::{
 };
 use amafu_blockstore::versions::{Replicated, next_version, on_replicated_write};
 use amafu_domain::NodeName;
-use amafu_domain::kinds::block_device::DiskId;
+use amafu_domain::kinds::block_device::{DiskId, DiskIo};
 use amafu_domain::kinds::storage_placement::{MemberRole, StoragePlacementSpecification};
 use bytes::Bytes;
 use futures::future::join_all;
@@ -29,6 +29,7 @@ const ADOPTION_ATTEMPTS: u32 = 15;
 const ADOPTION_PAUSE: Duration = Duration::from_millis(200);
 const RECOVERY_WARNING_INTERVAL: Duration = Duration::from_secs(60);
 const MISSED_PINGS_TO_REPORT: u32 = 2;
+const RECENT_IO: usize = 512;
 
 type Placement = Arc<StoragePlacementSpecification>;
 
@@ -59,6 +60,31 @@ pub struct DiskService {
     last_recovery_warning: Mutex<Option<Instant>>,
     unreachable_peers: Mutex<BTreeSet<DiskId>>,
     missed_pings: Mutex<BTreeMap<DiskId, u32>>,
+    io: Mutex<IoRecord>,
+}
+
+#[derive(Default)]
+struct IoRecord {
+    recent: std::collections::VecDeque<Duration>,
+    errors: u64,
+}
+
+impl IoRecord {
+    fn record(&mut self, took: Duration, is_error: bool) {
+        if self.recent.len() == RECENT_IO {
+            self.recent.pop_front();
+        }
+        self.recent.push_back(took);
+        self.errors += u64::from(is_error);
+    }
+
+    fn summary(&self) -> DiskIo {
+        let mut sorted: Vec<Duration> = self.recent.iter().copied().collect();
+        sorted.sort_unstable();
+        let index = (sorted.len() * 99 / 100).min(sorted.len().saturating_sub(1));
+        let slow = sorted.get(index).copied().unwrap_or_default();
+        DiskIo { slow_milliseconds: u64::try_from(slow.as_millis()).unwrap_or(u64::MAX), errors: self.errors }
+    }
 }
 
 impl DiskService {
@@ -82,6 +108,7 @@ impl DiskService {
             last_recovery_warning: Mutex::default(),
             unreachable_peers: Mutex::default(),
             missed_pings: Mutex::default(),
+            io: Mutex::default(),
         }
     }
 
@@ -106,7 +133,17 @@ impl DiskService {
         work: impl FnOnce(&ExtentStore) -> Result<T, ExtentError> + Send + 'static,
     ) -> Result<T, ExtentError> {
         let extents = Arc::clone(&self.extents);
-        tokio::task::spawn_blocking(move || work(&extents)).await.map_err(std::io::Error::other)?
+        let started = Instant::now();
+        let outcome =
+            tokio::task::spawn_blocking(move || work(&extents)).await.map_err(std::io::Error::other)?;
+        let is_error = matches!(outcome, Err(ExtentError::Io(_) | ExtentError::Corrupt { .. }));
+        self.io.lock().unwrap_or_else(PoisonError::into_inner).record(started.elapsed(), is_error);
+        outcome
+    }
+
+    #[must_use]
+    pub fn io_health(&self) -> DiskIo {
+        self.io.lock().unwrap_or_else(PoisonError::into_inner).summary()
     }
 
     async fn on_disk<T: Send + 'static>(

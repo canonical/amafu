@@ -141,6 +141,7 @@ async fn heartbeat(service: &DiskService, store: &dyn Store, device: &ObjectName
     status.extent_slots = slots;
     status.used_extent_slots = used;
     status.unreachable_peers = service.unreachable_peers();
+    status.io = Some(service.io_health());
     let change = Change::UpdateStatus { observed_generation: object.metadata.generation, status };
     apply::<BlockDevice>(store, &reference, change).await?;
     Ok(())

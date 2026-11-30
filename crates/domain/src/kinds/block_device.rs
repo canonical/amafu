@@ -92,6 +92,14 @@ pub struct BlockDeviceStatus {
     pub used_extent_slots: u64,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub unreachable_peers: BTreeSet<DiskId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub io: Option<DiskIo>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct DiskIo {
+    pub slow_milliseconds: u64,
+    pub errors: u64,
 }
 
 #[allow(clippy::trivially_copy_pass_by_ref)]
