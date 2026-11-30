@@ -3,10 +3,14 @@ use std::sync::Arc;
 use amafu_domain::kinds::image::Image;
 use amafu_domain::kinds::storage_backend::{NamedProvider, StorageBackend, StorageProviderSpecification};
 use amafu_domain::kinds::vm::Vm;
-use amafu_domain::kinds::volume::{ProvisionedVolume, Volume, VolumePhase, VolumeStatus};
+use amafu_domain::kinds::volume::{
+    ProvisionedVolume, SnapshotPhase, Volume, VolumePhase, VolumeSnapshot, VolumeStatus,
+};
 use amafu_domain::{Change, Object, ObjectName, ObjectReference};
 use amafu_interfaces::objects::{apply, get, list, remove, update_status};
-use amafu_interfaces::{ActionError, CachedImage, Consistency, ImageStore, Storage, Store, VolumeRequest};
+use amafu_interfaces::{
+    ActionError, CachedImage, Consistency, ImageStore, InheritedKey, Storage, Store, VolumeRequest,
+};
 use amafu_reconciler::{Controller, KeyMapping, WatchedKind};
 
 use crate::references::{cluster_reference, project_reference};
@@ -30,6 +34,7 @@ pub struct VolumeObservation {
     pub backend: Option<Object<StorageBackend>>,
     pub source_image: Option<Object<Image>>,
     pub cached_source: Option<CachedImage>,
+    pub source_snapshot: Option<Object<VolumeSnapshot>>,
     pub users: Vec<ObjectName>,
 }
 
@@ -117,13 +122,38 @@ fn plan_provisioning(volume: &Object<Volume>, observation: &VolumeObservation) -
             _ => return waiting(volume, format!("image {name} is not ready")),
         },
     };
+    let (bases, inherited_key) = match &volume.specification.source_snapshot {
+        None => (Vec::new(), None),
+        Some(name) => {
+            let Some(snapshot) = observation
+                .source_snapshot
+                .as_ref()
+                .filter(|snapshot| snapshot.status.phase == SnapshotPhase::Ready)
+            else {
+                return waiting(volume, format!("snapshot {name} is not ready"));
+            };
+            let Some(base) = snapshot.status.base.clone() else {
+                return waiting(volume, format!("snapshot {name} is not ready"));
+            };
+            let inherited_key = snapshot
+                .status
+                .wrapped_key
+                .clone()
+                .map(|wrapped_key| InheritedKey { identifier: base.identifier.clone(), wrapped_key });
+            let mut bases = vec![base];
+            bases.extend(snapshot.status.chain.iter().cloned());
+            (bases, inherited_key)
+        }
+    };
     vec![VolumeAction::Provision {
         backend: NamedProvider::of(backend),
         request: VolumeRequest {
             volume_id: volume.metadata.id,
             size_bytes: volume.specification.size_bytes(),
             source_image,
-            encrypted: volume.specification.encrypted,
+            encrypted: volume.specification.encrypted || inherited_key.is_some(),
+            bases,
+            inherited_key,
         },
         observed_generation: volume.metadata.generation,
     }]
@@ -195,6 +225,7 @@ impl Controller for VolumeController {
         WatchedKind { kind: "Vm", mapping: KeyMapping::EveryKey },
         WatchedKind { kind: "Image", mapping: KeyMapping::EveryKey },
         WatchedKind { kind: "StorageBackend", mapping: KeyMapping::EveryKey },
+        WatchedKind { kind: "VolumeSnapshot", mapping: KeyMapping::EveryKey },
     ];
 
     async fn discover_keys(&self) -> Result<Vec<ObjectReference>, ActionError> {
@@ -210,6 +241,7 @@ impl Controller for VolumeController {
                 backend: None,
                 source_image: None,
                 cached_source: None,
+                source_snapshot: None,
                 users: Vec::new(),
             });
         };
@@ -231,7 +263,25 @@ impl Controller for VolumeController {
             None => None,
         };
         let users = self.users_of(&volume).await?;
-        Ok(VolumeObservation { volume: Some(volume), backend, source_image, cached_source, users })
+        let source_snapshot = match &volume.specification.source_snapshot {
+            Some(name) => {
+                get::<VolumeSnapshot>(
+                    store,
+                    &project_reference::<VolumeSnapshot>(&volume, name),
+                    Consistency::Linearizable,
+                )
+                .await?
+            }
+            None => None,
+        };
+        Ok(VolumeObservation {
+            volume: Some(volume),
+            backend,
+            source_image,
+            cached_source,
+            source_snapshot,
+            users,
+        })
     }
 
     fn plan(&self, observation: &VolumeObservation) -> Vec<VolumeAction> {
@@ -340,6 +390,7 @@ mod tests {
                 source_image: source_image.map(name),
                 qos: None,
                 encrypted: false,
+                source_snapshot: None,
             },
             status: VolumeStatus::default(),
         }
@@ -351,6 +402,7 @@ mod tests {
             backend: Some(backend(StorageBackendPhase::Ready)),
             source_image: None,
             cached_source: None,
+            source_snapshot: None,
             users: Vec::new(),
         }
     }
@@ -363,6 +415,9 @@ mod tests {
                 size_bytes: 1 << 30,
                 node: None,
                 wrapped_key: None,
+                generation: 0,
+                device_generation: 0,
+                bases: Vec::new(),
             }),
             attached_to: None,
             message: None,

@@ -221,6 +221,8 @@ mod plugin_kit {
             size_bytes: 1024 * 1024,
             source_image: None,
             encrypted: false,
+            bases: Vec::new(),
+            inherited_key: None,
         }
     }
 
@@ -308,6 +310,9 @@ mod plugin_kit {
             size_bytes: 1,
             node: None,
             wrapped_key: None,
+            generation: 0,
+            device_generation: 0,
+            bases: Vec::new(),
         };
         assert!(!provider.export_to_node(&volume, &node()).await.unwrap_err().is_retryable());
     }

@@ -38,7 +38,15 @@ pub fn create_volume_file(
         let backing = backing.as_ref().map(|(path, format)| Backing { path, format: *format });
         qcow2::create(&path, request.size_bytes, backing).map_err(io_failure("writing the volume"))?;
     }
-    Ok(ProvisionedVolume { identifier, size_bytes: request.size_bytes, node: None, wrapped_key: None })
+    Ok(ProvisionedVolume {
+        identifier,
+        size_bytes: request.size_bytes,
+        node: None,
+        wrapped_key: None,
+        generation: 0,
+        device_generation: 0,
+        bases: Vec::new(),
+    })
 }
 
 pub fn delete_volume_file(directory: &Path, volume: &ProvisionedVolume) -> Result<(), ActionError> {
@@ -178,6 +186,8 @@ mod tests {
             size_bytes: 1 << 20,
             source_image: None,
             encrypted: false,
+            bases: Vec::new(),
+            inherited_key: None,
         };
         let created = provider.create_volume(&request).await.unwrap();
         assert_eq!(created.node, Some(node));
@@ -195,6 +205,9 @@ mod tests {
             size_bytes: 1,
             node: None,
             wrapped_key: None,
+            generation: 0,
+            device_generation: 0,
+            bases: Vec::new(),
         };
         assert!(provider.export_to_node(&volume, &NodeName::new("node-1").unwrap()).await.is_err());
     }
@@ -207,6 +220,9 @@ mod tests {
             size_bytes: 1,
             node: None,
             wrapped_key: None,
+            generation: 0,
+            device_generation: 0,
+            bases: Vec::new(),
         };
         assert!(matches!(delete_volume_file(directory.path(), &sneaky), Err(ActionError::Fatal(_))));
     }

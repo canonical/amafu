@@ -63,7 +63,8 @@ pub use node_lease::{HeldNodeLease, NodeLeaseAuthority, NodeLeaseError, NodeLeas
 pub use objects::ObjectStoreError;
 pub use provisioning::{Installation, MachineName, MachineProvisioner, MachineState, ProvisioningError};
 pub use storage::{
-    AttachTarget, FencedNode, Storage, StorageProtocol, StorageProvider, VolumeAttacher, VolumeRequest,
+    AttachTarget, FencedNode, InheritedKey, Storage, StorageProtocol, StorageProvider, VolumeAttacher,
+    VolumeRequest,
 };
 pub use store::{
     Consistency, Fence, MAX_OBJECT_BYTES, Store, StoreError, StoredRecord, WatchEvent, check_object_size,

@@ -56,6 +56,8 @@ enum Command {
     Image(image::ImageCommand),
     #[command(subcommand, about = "Create and manage volumes")]
     Volume(volume::VolumeCommand),
+    #[command(subcommand, about = "Snapshot volumes, and clone new volumes from snapshots")]
+    VolumeSnapshot(volume::VolumeSnapshotCommand),
     #[command(subcommand, about = "Create and manage private networks")]
     Network(network::NetworkCommand),
     #[command(subcommand, about = "Declare address ranges for floating IPs")]
@@ -121,6 +123,7 @@ async fn run(arguments: Arguments) -> anyhow::Result<()> {
         Command::Container(command) => container::run(&client, command, arguments.output).await,
         Command::Image(command) => image::run(&client, command, arguments.output).await,
         Command::Volume(command) => volume::run(&client, command, arguments.output).await,
+        Command::VolumeSnapshot(command) => volume::run_snapshot(&client, command, arguments.output).await,
         Command::Network(command) => network::run(&client, command, arguments.output).await,
         Command::ExternalNetwork(command) => {
             floating_ip::run_external(&client, command, arguments.output).await

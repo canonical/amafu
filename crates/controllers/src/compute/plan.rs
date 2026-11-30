@@ -5,7 +5,7 @@ use amafu_domain::kinds::image::Image;
 use amafu_domain::kinds::storage_backend::NamedProvider;
 use amafu_domain::kinds::vm::{BootSource, MigrationPhase, Vm, VmMigration, VmPhase, VmStatus};
 use amafu_domain::kinds::volume::{ProvisionedVolume, Volume, VolumeQos};
-use amafu_domain::{NodeName, Object, ObjectId, ObjectName};
+use amafu_domain::{NodeName, Object, ObjectId, ObjectName, ObjectReference};
 use amafu_interfaces::{
     CachedImage, InstanceMigration, InstanceState, LaunchInterface, MigrationTarget, Payload, PortKey,
     RunningInstance, VmLaunchSpecification, WorkloadSpecification, WorkloadState,
@@ -49,6 +49,7 @@ pub struct VolumeAttachment {
 pub struct AttachedVolume {
     pub size_bytes: u64,
     pub qos: Option<VolumeQos>,
+    pub generation: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,6 +69,7 @@ pub enum ComputeAction {
     StopVm(ObjectId),
     ReleaseVolumes(Vec<VolumeAttachment>),
     AdjustVolumes { vm_id: ObjectId, adjustments: Vec<(VolumeAttachment, bool)> },
+    ConfirmGenerations(Vec<(ObjectReference, u64)>),
     ReportPhase { observed_generation: u64, status: VmStatus },
     Remove,
 }
@@ -117,6 +119,21 @@ fn attachments(context: &VmContext) -> Result<Vec<VolumeAttachment>, String> {
         .collect()
 }
 
+fn plan_confirmations(context: &VmContext) -> Option<ComputeAction> {
+    let confirmed: Vec<(ObjectReference, u64)> = context
+        .volumes
+        .iter()
+        .filter_map(|observed| {
+            let volume = observed.volume.as_ref()?;
+            let provisioned = volume.status.provisioned.as_ref()?;
+            let attached = context.attached.get(&provisioned.identifier)?;
+            (attached.generation > provisioned.device_generation)
+                .then(|| (volume.reference(), attached.generation))
+        })
+        .collect();
+    (!confirmed.is_empty()).then_some(ComputeAction::ConfirmGenerations(confirmed))
+}
+
 fn plan_adjustments(context: &VmContext) -> Option<ComputeAction> {
     let adjustments: Vec<(VolumeAttachment, bool)> = attachments(context)
         .ok()?
@@ -124,7 +141,8 @@ fn plan_adjustments(context: &VmContext) -> Option<ComputeAction> {
         .filter_map(|attachment| {
             let attached = context.attached.get(&attachment.provisioned.identifier)?;
             let grows = attached.size_bytes < attachment.provisioned.size_bytes;
-            (grows || attached.qos != attachment.qos).then_some((attachment, grows))
+            let lags = attached.generation < attachment.provisioned.generation;
+            (grows || lags || attached.qos != attachment.qos).then_some((attachment, grows))
         })
         .collect();
     (!adjustments.is_empty())
@@ -306,6 +324,7 @@ pub fn plan_vm(context: &VmContext) -> Vec<ComputeAction> {
             let mut actions: Vec<ComputeAction> =
                 report(vm, node, VmPhase::Running, None).into_iter().collect();
             actions.extend(plan_adjustments(context));
+            actions.extend(plan_confirmations(context));
             actions
         }
         (_, Some(InstanceState::Exited)) => plan_exited(context),
@@ -509,6 +528,7 @@ mod tests {
                 source_image: None,
                 qos: None,
                 encrypted: false,
+                source_snapshot: None,
             },
             status: VolumeStatus {
                 phase: VolumePhase::Attached,
@@ -517,6 +537,9 @@ mod tests {
                     size_bytes: 1,
                     node: None,
                     wrapped_key: None,
+                    generation: 0,
+                    device_generation: 0,
+                    bases: Vec::new(),
                 }),
                 attached_to: Some(name(vm_name)),
                 message: None,
@@ -562,8 +585,9 @@ mod tests {
         let vm = vm_on(Some("node-a"), VmPhase::Running);
         let mut running = context(vm.clone(), Some(InstanceState::Running));
         running.volumes = vec![reserved_volume(vm.metadata.name.as_str())];
-        let attached =
-            |size_bytes, qos| BTreeMap::from([(String::from("data"), AttachedVolume { size_bytes, qos })]);
+        let attached = |size_bytes, qos| {
+            BTreeMap::from([(String::from("data"), AttachedVolume { size_bytes, qos, generation: 0 })])
+        };
         running.attached = attached(0, None);
         assert!(plan_vm(&running).iter().any(|action| matches!(
             action,

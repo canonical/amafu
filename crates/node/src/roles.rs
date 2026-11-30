@@ -28,6 +28,7 @@ use amafu_controllers::lxd_identity::LxdIdentityController;
 use amafu_controllers::node_lease::{LeaseKeeper, LeaseKeeperSettings, feed_while_leased};
 use amafu_controllers::retirement::SshKeyRetirementController;
 use amafu_controllers::root_volumes::RootVolumeController;
+use amafu_controllers::snapshots::VolumeSnapshotController;
 use amafu_controllers::{
     AuditExportController, BootSlotsController, BootSlotsServices, BootSlotsSettings,
     CertificateRevocationController, ComputeController, ComputeServices, ExternalNetworkController,
@@ -688,6 +689,14 @@ fn core_roles(
                 Arc::clone(&volume_images),
             )
         },
+        services,
+        settings,
+    );
+    let snapshot_store = store();
+    singleton_role(
+        roles,
+        "volume-snapshot",
+        move |_| VolumeSnapshotController::new(Arc::clone(&snapshot_store)),
         services,
         settings,
     );

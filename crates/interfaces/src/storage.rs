@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use amafu_domain::kinds::storage_backend::NamedProvider;
 use amafu_domain::kinds::volume::ProvisionedVolume;
-use amafu_domain::kinds::volume::VolumeQos;
+use amafu_domain::kinds::volume::{VolumeBase, VolumeQos};
 use amafu_domain::{NodeName, ObjectId};
 use serde::{Deserialize, Serialize};
 
@@ -16,6 +16,14 @@ pub struct VolumeRequest {
     pub size_bytes: u64,
     pub source_image: Option<PathBuf>,
     pub encrypted: bool,
+    pub bases: Vec<VolumeBase>,
+    pub inherited_key: Option<InheritedKey>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InheritedKey {
+    pub identifier: String,
+    pub wrapped_key: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -57,6 +65,8 @@ pub enum AttachTarget {
         size_bytes: u64,
         qos: Option<VolumeQos>,
         wrapped_key: Option<String>,
+        generation: u64,
+        bases: Vec<VolumeBase>,
     },
 }
 

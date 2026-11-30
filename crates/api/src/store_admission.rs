@@ -91,6 +91,10 @@ impl StoreAdmission<'_> {
         storage_admission::check_placement_groups(reference, specification, is_sharding_enabled)?;
         storage_admission::check_volume_source(self.store, reference, specification).await?;
         storage_admission::check_volume_encryption(self.store, reference, specification).await?;
+        let are_snapshots_enabled = self.is_enabled(Feature::VolumeSnapshots).await?;
+        storage_admission::check_snapshot(self.store, reference, specification, are_snapshots_enabled)
+            .await?;
+        storage_admission::check_clone(self.store, reference, specification).await?;
         storage_admission::check_volume_growth(self.store, reference, specification).await
     }
 
@@ -146,14 +150,15 @@ impl StoreAdmission<'_> {
 
     pub async fn on_delete(&self, reference: &ObjectReference) -> Result<(), Refusal> {
         self.refuse_if_owned(reference).await?;
-        let holders = match reference.kind.as_str() {
+        let mut holders = storage_admission::snapshot_holders(self.store, reference).await?;
+        holders.extend(match reference.kind.as_str() {
             "Volume" => self.volume_holders(reference).await?,
             kind if kind == SshKey::KIND => ssh_key_admission::key_holders(self.store, reference).await?,
             kind if kind == SshKeyGroup::KIND => {
                 ssh_key_admission::group_holders(self.store, reference).await?
             }
             _ => Vec::new(),
-        };
+        });
         if holders.is_empty() {
             return Ok(());
         }

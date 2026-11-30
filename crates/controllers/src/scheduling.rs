@@ -560,6 +560,7 @@ mod tests {
                 source_image: None,
                 qos: None,
                 encrypted: false,
+                source_snapshot: None,
             },
             status: VolumeStatus::default(),
         };
@@ -568,6 +569,9 @@ mod tests {
             size_bytes: 1,
             node: Some(node_name("node-b")),
             wrapped_key: None,
+            generation: 0,
+            device_generation: 0,
+            bases: Vec::new(),
         });
         let mut root = pinned.clone();
         root.metadata.name = name("root");

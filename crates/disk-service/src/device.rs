@@ -5,7 +5,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use amafu_domain::NodeName;
-use amafu_domain::kinds::volume::VolumeQos;
+use amafu_domain::kinds::volume::{VolumeBase, VolumeQos};
 use libublk::ctrl::{UblkCtrl, UblkCtrlBuilder};
 use libublk::helpers::IoBuf;
 use libublk::io::{UblkDev, UblkQueue};
@@ -49,6 +49,10 @@ pub struct VolumeDevice {
     pub wrapped_key: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<HandedKey>,
+    #[serde(default)]
+    pub generation: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bases: Vec<VolumeBase>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -74,6 +78,10 @@ pub struct DeviceState {
     pub qos: Option<VolumeQos>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wrapped_key: Option<String>,
+    #[serde(default)]
+    pub generation: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bases: Vec<VolumeBase>,
 }
 
 #[must_use]
@@ -84,29 +92,47 @@ pub fn limits_file(state_file: &Path) -> PathBuf {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LimitsRecord {
     pub limits: Option<VolumeQos>,
+    #[serde(default)]
+    pub generation: u64,
 }
 
 fn read_limits(path: &Path) -> Option<LimitsRecord> {
     serde_json::from_slice(&std::fs::read(path).ok()?).ok()
 }
 
-async fn follow_limits(limiter: Arc<VolumeLimiter>, state_file: PathBuf) {
+fn update_state(state_file: &Path, change: impl FnOnce(&mut DeviceState)) {
+    let state: Option<DeviceState> =
+        std::fs::read(state_file).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok());
+    if let Some(mut state) = state {
+        change(&mut state);
+        record_state(state_file, &state);
+    }
+}
+
+async fn follow_limits(
+    limiter: Arc<VolumeLimiter>,
+    client: Arc<ExtentClient>,
+    barrier: Arc<tokio::sync::RwLock<()>>,
+    state_file: PathBuf,
+) {
     let mut checks = tokio::time::interval(LIMITS_CHECK);
     loop {
         checks.tick().await;
-        let Some(LimitsRecord { limits }) = read_limits(&limits_file(&state_file)) else {
+        let Some(LimitsRecord { limits, generation }) = read_limits(&limits_file(&state_file)) else {
             continue;
         };
-        if limiter.limits() == limits {
-            continue;
+        if limiter.limits() != limits {
+            limiter.set(limits, std::time::Instant::now());
+            update_state(&state_file, |state| state.qos = limits);
+            tracing::info!(?limits, "the volume's limits changed");
         }
-        limiter.set(limits, std::time::Instant::now());
-        let state: Option<DeviceState> =
-            std::fs::read(&state_file).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok());
-        if let Some(state) = state {
-            record_state(&state_file, &DeviceState { qos: limits, ..state });
+        if generation > client.generation() {
+            let quiet = barrier.write().await;
+            client.set_generation(generation);
+            drop(quiet);
+            update_state(&state_file, |state| state.generation = generation);
+            tracing::info!(generation, "the volume moved to a new generation for a snapshot");
         }
-        tracing::info!(?limits, "the volume's limits changed");
     }
 }
 
@@ -117,6 +143,7 @@ struct Backing {
     volume: Uuid,
     limiter: Arc<VolumeLimiter>,
     cipher: Option<Arc<BlockCipher>>,
+    barrier: Arc<tokio::sync::RwLock<()>>,
 }
 
 impl Backing {
@@ -159,7 +186,12 @@ impl Backing {
                 if let Some(cipher) = &self.cipher {
                     cipher.encrypt(&mut data, offset);
                 }
-                match self.runtime.spawn(async move { client.write(volume, offset, &data).await }).await {
+                let barrier = Arc::clone(&self.barrier);
+                let written = self.runtime.spawn(async move {
+                    let _in_generation = barrier.read().await;
+                    client.write(volume, offset, &data).await
+                });
+                match written.await {
                     Ok(Ok(())) => answered,
                     Ok(Err(failure)) => {
                         tracing::error!(%failure, offset, length, "a volume write failed");
@@ -173,7 +205,13 @@ impl Backing {
                 let must_zero = operation == libublk::sys::UBLK_IO_OP_WRITE_ZEROES;
                 match self
                     .runtime
-                    .spawn(async move { client.discard(volume, offset, length, must_zero).await })
+                    .spawn({
+                        let barrier = Arc::clone(&self.barrier);
+                        async move {
+                            let _in_generation = barrier.read().await;
+                            client.discard(volume, offset, length, must_zero).await
+                        }
+                    })
                     .await
                 {
                     Ok(Ok(())) => answered,
@@ -298,6 +336,26 @@ pub fn cgroup_name(volume: Uuid) -> String {
     format!("volume-device-{volume}")
 }
 
+fn backing_for(
+    device: &VolumeDevice,
+    client: Arc<ExtentClient>,
+    runtime: &tokio::runtime::Runtime,
+) -> Result<Backing, String> {
+    let limiter = Arc::new(VolumeLimiter::new(device.qos, std::time::Instant::now()));
+    let barrier = Arc::new(tokio::sync::RwLock::new(()));
+    runtime.spawn(follow_limits(
+        Arc::clone(&limiter),
+        Arc::clone(&client),
+        Arc::clone(&barrier),
+        device.state_file.clone(),
+    ));
+    let cipher = match &device.key {
+        Some(HandedKey(key)) => Some(Arc::new(BlockCipher::new(&VolumeKey::from_hexadecimal(key)?))),
+        None => None,
+    };
+    Ok(Backing { client, runtime: runtime.handle().clone(), volume: device.volume, limiter, cipher, barrier })
+}
+
 pub fn serve_volume_device(device: &VolumeDevice) -> Result<(), String> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(4)
@@ -305,12 +363,10 @@ pub fn serve_volume_device(device: &VolumeDevice) -> Result<(), String> {
         .build()
         .map_err(|error| error.to_string())?;
     let transport = Arc::new(StorageTransport::new(device.identity.clone()));
-    let client = Arc::new(ExtentClient::new(
-        device.backend.clone(),
-        device.node.clone(),
-        transport,
-        device.seeds.clone(),
-    ));
+    let client = Arc::new(
+        ExtentClient::new(device.backend.clone(), device.node.clone(), transport, device.seeds.clone())
+            .with_lineage(device.generation, device.bases.clone()),
+    );
     runtime.block_on(client.refresh()).map_err(|failure| failure.to_string())?;
     let (id, flags) = match device.recover_device {
         Some(id) => {
@@ -348,14 +404,7 @@ pub fn serve_volume_device(device: &VolumeDevice) -> Result<(), String> {
             }
         }
     });
-    let limiter = Arc::new(VolumeLimiter::new(device.qos, std::time::Instant::now()));
-    runtime.spawn(follow_limits(Arc::clone(&limiter), device.state_file.clone()));
-    let cipher = match &device.key {
-        Some(HandedKey(key)) => Some(Arc::new(BlockCipher::new(&VolumeKey::from_hexadecimal(key)?))),
-        None => None,
-    };
-    let backing =
-        Backing { client, runtime: runtime.handle().clone(), volume: device.volume, limiter, cipher };
+    let backing = backing_for(device, client, &runtime)?;
     let size_bytes = device.size_bytes;
     let announced = device.clone();
     let served = control.run_target(
@@ -385,6 +434,8 @@ pub fn serve_volume_device(device: &VolumeDevice) -> Result<(), String> {
                 device_id: i32::try_from(control.dev_info().dev_id).ok(),
                 qos: announced.qos,
                 wrapped_key: announced.wrapped_key.clone(),
+                generation: announced.generation,
+                bases: announced.bases.clone(),
             };
             tracing::info!(device = %state.device.display(), volume = %state.volume, "the volume device is ready");
             record_state(&announced.state_file, &state);

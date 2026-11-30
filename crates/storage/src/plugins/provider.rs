@@ -89,6 +89,9 @@ impl StorageProvider for WebAssemblyProvider {
             size_bytes: volume.size_in_bytes,
             node: None,
             wrapped_key: None,
+            generation: 0,
+            device_generation: 0,
+            bases: Vec::new(),
         })
     }
 

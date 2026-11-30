@@ -23,6 +23,7 @@ pub mod retirement;
 pub mod root_volumes;
 pub mod scheduling;
 pub mod signing_keys;
+pub mod snapshots;
 pub mod storage_backend;
 pub mod storage_placement;
 #[cfg(test)]

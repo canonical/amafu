@@ -77,6 +77,8 @@ pub fn plan_local_volume(observation: &LocalVolumeObservation) -> Vec<LocalVolum
             size_bytes: volume.specification.size_bytes(),
             source_image: observation.cached_source.as_ref().map(|cached| cached.path.clone()),
             encrypted: false,
+            bases: Vec::new(),
+            inherited_key: None,
         })],
     }
 }
@@ -227,6 +229,7 @@ mod tests {
                 source_image: None,
                 qos: None,
                 encrypted: false,
+                source_snapshot: None,
             },
             status: VolumeStatus::default(),
         }
@@ -239,6 +242,9 @@ mod tests {
             size_bytes: 1,
             node: Some(NodeName::new(node).unwrap()),
             wrapped_key: None,
+            generation: 0,
+            device_generation: 0,
+            bases: Vec::new(),
         });
         volume
     }

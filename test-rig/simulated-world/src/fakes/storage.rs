@@ -87,6 +87,9 @@ impl StorageProvider for FakeProvider {
             size_bytes: request.size_bytes,
             node: is_local.then(|| self.node.clone()),
             wrapped_key: None,
+            generation: 0,
+            device_generation: 0,
+            bases: Vec::new(),
         })
     }
 
@@ -140,6 +143,8 @@ impl StorageProvider for FakeProvider {
                 size_bytes: volume.size_bytes,
                 qos: None,
                 wrapped_key: volume.wrapped_key.clone(),
+                generation: volume.generation,
+                bases: volume.bases.clone(),
             },
         })
     }

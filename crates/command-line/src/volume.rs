@@ -1,5 +1,8 @@
 use amafu_api::ApiClient;
-use amafu_domain::kinds::volume::{DEFAULT_BURST_SECONDS, Volume, VolumeQos, VolumeSpecification};
+use amafu_domain::kinds::volume::{
+    DEFAULT_BURST_SECONDS, Volume, VolumeQos, VolumeSnapshot, VolumeSnapshotSpecification,
+    VolumeSpecification,
+};
 use amafu_domain::{Object, ObjectName};
 use clap::Subcommand;
 
@@ -19,6 +22,8 @@ pub enum VolumeCommand {
         source_image: Option<ObjectName>,
         #[arg(long, help = "Encrypt the volume with its own key; only distributed backends can")]
         encrypted: bool,
+        #[arg(long = "from-snapshot", value_name = "SNAPSHOT", conflicts_with = "source_image")]
+        source_snapshot: Option<ObjectName>,
     },
     #[command(about = "Grow a volume, even while a VM uses it; volumes never shrink")]
     Grow {
@@ -59,9 +64,15 @@ impl Tabulated for Volume {
 
 pub async fn run(client: &ApiClient, command: VolumeCommand, format: OutputFormat) -> anyhow::Result<()> {
     match command {
-        VolumeCommand::Create { name, size_gibibytes, backend, source_image, encrypted } => {
-            let specification =
-                VolumeSpecification { size_gibibytes, backend, source_image, qos: None, encrypted };
+        VolumeCommand::Create { name, size_gibibytes, backend, source_image, encrypted, source_snapshot } => {
+            let specification = VolumeSpecification {
+                size_gibibytes,
+                backend,
+                source_image,
+                qos: None,
+                encrypted,
+                source_snapshot,
+            };
             create::<Volume>(client, &name, &specification, format).await
         }
         VolumeCommand::Grow { name, size_gibibytes } => {
@@ -86,5 +97,44 @@ pub async fn run(client: &ApiClient, command: VolumeCommand, format: OutputForma
             print_objects(&[limited], format)
         }
         VolumeCommand::Common(command) => run_common::<Volume>(client, command, format).await,
+    }
+}
+
+#[derive(Subcommand)]
+pub enum VolumeSnapshotCommand {
+    #[command(about = "Take a crash-consistent snapshot of a volume, also while a VM writes to it")]
+    Create {
+        name: ObjectName,
+        #[arg(long, value_name = "VOLUME")]
+        volume: ObjectName,
+    },
+    #[command(flatten)]
+    Common(CommonCommand),
+}
+
+impl Tabulated for VolumeSnapshot {
+    const HEADINGS: &'static [&'static str] = &["NAME", "VOLUME", "PHASE", "SIZE", "MESSAGE"];
+
+    fn row(snapshot: &Object<Self>) -> Vec<String> {
+        vec![
+            snapshot.metadata.name.to_string(),
+            snapshot.specification.volume.to_string(),
+            kebab_name(snapshot.status.phase),
+            format!("{} GiB", snapshot.status.size_bytes >> 30),
+            or_dash(snapshot.status.message.clone()),
+        ]
+    }
+}
+
+pub async fn run_snapshot(
+    client: &ApiClient,
+    command: VolumeSnapshotCommand,
+    format: OutputFormat,
+) -> anyhow::Result<()> {
+    match command {
+        VolumeSnapshotCommand::Create { name, volume } => {
+            create::<VolumeSnapshot>(client, &name, &VolumeSnapshotSpecification { volume }, format).await
+        }
+        VolumeSnapshotCommand::Common(command) => run_common::<VolumeSnapshot>(client, command, format).await,
     }
 }

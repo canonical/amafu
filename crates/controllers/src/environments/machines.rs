@@ -81,6 +81,7 @@ impl<'a> Machine<'a> {
             source_image: Some(plan.image),
             qos: None,
             encrypted: false,
+            source_snapshot: None,
         };
         self.objects.ensure::<Volume>(&self.volume_reference(), labels.clone(), volume).await?;
         let vm = VmSpecification {

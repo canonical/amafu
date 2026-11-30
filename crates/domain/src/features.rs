@@ -14,13 +14,14 @@ impl fmt::Display for FeatureLevel {
     }
 }
 
-pub const SUPPORTED_FEATURE_LEVEL: FeatureLevel = FeatureLevel(4);
+pub const SUPPORTED_FEATURE_LEVEL: FeatureLevel = FeatureLevel(5);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Feature {
     ClusterAddress,
     DistributedStorage,
     ShardedPlacement,
+    VolumeSnapshots,
     ParallelMigrationStreams,
     DedicatedSubscriptionRelays,
 }
@@ -32,8 +33,9 @@ impl Feature {
             Self::ClusterAddress => FeatureLevel(2),
             Self::DistributedStorage => FeatureLevel(3),
             Self::ShardedPlacement => FeatureLevel(4),
-            Self::ParallelMigrationStreams => FeatureLevel(5),
-            Self::DedicatedSubscriptionRelays => FeatureLevel(6),
+            Self::VolumeSnapshots => FeatureLevel(5),
+            Self::ParallelMigrationStreams => FeatureLevel(6),
+            Self::DedicatedSubscriptionRelays => FeatureLevel(7),
         }
     }
 

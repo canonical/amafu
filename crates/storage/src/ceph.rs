@@ -176,7 +176,15 @@ impl StorageProvider for CephCluster {
                 return Err(ActionError::retryable(format!("image {identifier} is still being created")));
             }
         }
-        Ok(ProvisionedVolume { identifier, size_bytes: request.size_bytes, node: None, wrapped_key: None })
+        Ok(ProvisionedVolume {
+            identifier,
+            size_bytes: request.size_bytes,
+            node: None,
+            wrapped_key: None,
+            generation: 0,
+            device_generation: 0,
+            bases: Vec::new(),
+        })
     }
 
     async fn delete_volume(&self, volume: &ProvisionedVolume) -> Result<(), ActionError> {

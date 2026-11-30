@@ -1,19 +1,25 @@
+use std::collections::BTreeSet;
 use std::net::SocketAddrV4;
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Duration;
 
-use amafu_blockstore::EXTENT_BYTES;
 use amafu_blockstore::extent::{ExtentSpan, spans};
-use amafu_blockstore::protocol::{ClientDiscard, ClientRead, ClientWrite, ForgetVolume, Outcome, paths};
+use amafu_blockstore::protocol::{
+    ABSENT_HEADER, ClientDiscard, ClientRead, ClientWrite, ForgetVolume, Outcome, paths,
+};
 use amafu_blockstore::rules::{Refusal, Stamp};
+use amafu_blockstore::{BLOCK_BYTES, EXTENT_BYTES, ExtentAddress};
 use amafu_domain::NodeName;
 use amafu_domain::kinds::block_device::DiskId;
 use amafu_domain::kinds::storage_placement::StoragePlacementSpecification;
+use amafu_domain::kinds::volume::VolumeBase;
 use bytes::Bytes;
 use futures::future::{select_ok, try_join_all};
 use reqwest::StatusCode;
 use uuid::Uuid;
 
+use crate::locks::KeyedLocks;
 use crate::transport::{Reply, StorageTransport};
 
 const GIVE_UP_AFTER: Duration = Duration::from_secs(120);
@@ -68,6 +74,10 @@ pub struct ExtentClient {
     transport: Arc<StorageTransport>,
     seeds: Vec<(NodeName, SocketAddrV4)>,
     placement: RwLock<Option<Placement>>,
+    generation: AtomicU64,
+    bases: Vec<VolumeBase>,
+    copy_locks: KeyedLocks<ExtentAddress>,
+    present: Mutex<BTreeSet<ExtentAddress>>,
 }
 
 impl ExtentClient {
@@ -78,7 +88,35 @@ impl ExtentClient {
         transport: Arc<StorageTransport>,
         seeds: Vec<(NodeName, SocketAddrV4)>,
     ) -> Self {
-        Self { backend, me, transport, seeds, placement: RwLock::new(None) }
+        Self {
+            backend,
+            me,
+            transport,
+            seeds,
+            placement: RwLock::new(None),
+            generation: AtomicU64::new(0),
+            bases: Vec::new(),
+            copy_locks: KeyedLocks::default(),
+            present: Mutex::default(),
+        }
+    }
+
+    #[must_use]
+    pub fn with_lineage(self, generation: u64, bases: Vec<VolumeBase>) -> Self {
+        Self { generation: AtomicU64::new(generation), bases, ..self }
+    }
+
+    pub fn set_generation(&self, generation: u64) {
+        self.generation.fetch_max(generation, Ordering::SeqCst);
+    }
+
+    #[must_use]
+    pub fn generation(&self) -> u64 {
+        self.generation.load(Ordering::SeqCst)
+    }
+
+    fn is_clone(&self) -> bool {
+        !self.bases.is_empty()
     }
 
     pub async fn refresh(&self) -> Result<Placement, ClientFailure> {
@@ -184,6 +222,24 @@ impl ExtentClient {
     }
 
     async fn read_span(&self, span: &ExtentSpan) -> Result<Bytes, ClientFailure> {
+        let (data, is_absent) = self.read_at(span, None).await?;
+        if !is_absent || !self.is_clone() {
+            return Ok(data);
+        }
+        for base in &self.bases {
+            let Ok(volume) = base.identifier.parse::<Uuid>() else {
+                continue;
+            };
+            let in_base = ExtentSpan { extent: ExtentAddress { volume, ..span.extent }, ..*span };
+            let (data, is_absent) = self.read_at(&in_base, Some(base.generation)).await?;
+            if !is_absent {
+                return Ok(data);
+            }
+        }
+        Ok(data)
+    }
+
+    async fn read_at(&self, span: &ExtentSpan, as_of: Option<u64>) -> Result<(Bytes, bool), ClientFailure> {
         let mut backoff = Backoff::new();
         loop {
             let (refresh, reason) = match self.target_for(span).await {
@@ -193,10 +249,13 @@ impl ExtentClient {
                         extent: span.extent,
                         offset: span.offset,
                         length: span.length,
-                        as_of: None,
+                        as_of,
                     };
                     match self.send(&target, paths::CLIENT_READ, &request, Bytes::new()).await {
-                        Ok(reply) if reply.status == StatusCode::OK => return Ok(reply.body),
+                        Ok(reply) if reply.status == StatusCode::OK => {
+                            let is_absent = reply.headers.contains_key(ABSENT_HEADER);
+                            return Ok((reply.body, is_absent));
+                        }
                         Ok(reply) => judge(&reply)?,
                         Err(reason) => (true, reason),
                     }
@@ -207,12 +266,43 @@ impl ExtentClient {
         }
     }
 
+    fn is_known_present(&self, extent: ExtentAddress) -> bool {
+        self.present.lock().unwrap_or_else(PoisonError::into_inner).contains(&extent)
+    }
+
+    fn note_present(&self, extent: ExtentAddress) {
+        self.present.lock().unwrap_or_else(PoisonError::into_inner).insert(extent);
+    }
+
+    async fn copy_up(&self, extent: ExtentAddress) -> Result<(), ClientFailure> {
+        if self.is_known_present(extent) {
+            return Ok(());
+        }
+        let _copying = self.copy_locks.lock(&extent).await;
+        if self.is_known_present(extent) {
+            return Ok(());
+        }
+        let whole = ExtentSpan { extent, offset: 0, length: EXTENT_BYTES, buffer_offset: 0 };
+        let (_, is_absent) = self.read_at(&ExtentSpan { length: BLOCK_BYTES, ..whole }, None).await?;
+        if is_absent {
+            let inherited = self.read_span(&whole).await?;
+            self.write_span(&whole, inherited).await?;
+        }
+        self.note_present(extent);
+        Ok(())
+    }
+
     pub async fn write(&self, volume: Uuid, offset: u64, data: &[u8]) -> Result<(), ClientFailure> {
         try_join_all(spans(volume, offset, data.len() as u64).map(|span| {
             let start = usize::try_from(span.buffer_offset).unwrap_or_default();
             let length = usize::try_from(span.length).unwrap_or_default();
             let part = Bytes::copy_from_slice(&data[start..start + length]);
-            async move { self.write_span(&span, part).await }
+            async move {
+                if self.is_clone() && span.length < EXTENT_BYTES {
+                    self.copy_up(span.extent).await?;
+                }
+                self.write_span(&span, part).await
+            }
         }))
         .await
         .map(drop)
@@ -227,7 +317,7 @@ impl ExtentClient {
                         stamp: target.stamp.clone(),
                         extent: span.extent,
                         offset: span.offset,
-                        generation: 0,
+                        generation: self.generation(),
                     };
                     match self.send(&target, paths::CLIENT_WRITE, &request, part.clone()).await {
                         Ok(reply) => match serde_json::from_slice::<Outcome>(&reply.body) {
@@ -252,9 +342,16 @@ impl ExtentClient {
         must_zero: bool,
     ) -> Result<(), ClientFailure> {
         try_join_all(spans(volume, offset, length).map(|span| async move {
-            if span.offset == 0 && span.length == EXTENT_BYTES {
+            let is_whole = span.offset == 0 && span.length == EXTENT_BYTES;
+            if is_whole && self.is_clone() {
+                self.note_present(span.extent);
+                self.write_zeros(&span).await
+            } else if is_whole {
                 self.discard_extent(&span).await
             } else if must_zero {
+                if self.is_clone() {
+                    self.copy_up(span.extent).await?;
+                }
                 self.write_zeros(&span).await
             } else {
                 Ok(())
@@ -274,8 +371,11 @@ impl ExtentClient {
         loop {
             let (refresh, reason) = match self.target_for(span).await {
                 Ok(target) => {
-                    let request =
-                        ClientDiscard { stamp: target.stamp.clone(), extent: span.extent, generation: 0 };
+                    let request = ClientDiscard {
+                        stamp: target.stamp.clone(),
+                        extent: span.extent,
+                        generation: self.generation(),
+                    };
                     match self.send(&target, paths::CLIENT_DISCARD, &request, Bytes::new()).await {
                         Ok(reply) if reply.status == StatusCode::NOT_FOUND => {
                             return self.write_zeros(span).await;

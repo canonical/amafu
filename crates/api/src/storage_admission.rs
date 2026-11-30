@@ -9,7 +9,9 @@ use amafu_domain::kinds::storage_backend::{
     StorageProviderSpecification,
 };
 use amafu_domain::kinds::storage_placement::{StoragePlacement, StoragePlacementShard};
-use amafu_domain::kinds::volume::{Volume, VolumeSpecification};
+use amafu_domain::kinds::volume::{
+    SnapshotPhase, Volume, VolumeSnapshot, VolumeSnapshotSpecification, VolumeSpecification,
+};
 use amafu_domain::{ObjectName, ObjectReference, Resource};
 use amafu_interfaces::objects::{get, list};
 use amafu_interfaces::{Consistency, Store};
@@ -131,6 +133,115 @@ pub async fn check_volume_encryption(
         "volumes on {} cannot be encrypted; only volumes on distributed backends can",
         volume.backend
     )))
+}
+
+pub async fn check_snapshot(
+    store: &dyn Store,
+    reference: &ObjectReference,
+    specification: &Value,
+    is_enabled: bool,
+) -> Result<(), Refusal> {
+    if reference.kind != VolumeSnapshot::KIND {
+        return Ok(());
+    }
+    if !is_enabled {
+        return Err(Refusal::Unready(format!(
+            "snapshots need feature level {}; finalize an upgrade to it first",
+            Feature::VolumeSnapshots.introduced_in()
+        )));
+    }
+    let Ok(snapshot) = serde_json::from_value::<VolumeSnapshotSpecification>(specification.clone()) else {
+        return Ok(());
+    };
+    let volume = ObjectReference::of::<Volume>(reference.project.clone(), snapshot.volume.clone());
+    let Some(volume) = get::<Volume>(store, &volume, Consistency::Linearizable).await? else {
+        return Err(Refusal::Unready(format!("there is no volume named {}", snapshot.volume)));
+    };
+    if !is_distributed(store, &volume.specification.backend).await? {
+        return Err(Refusal::Unready(format!(
+            "volumes on {} cannot be snapshotted; only volumes on distributed backends can",
+            volume.specification.backend
+        )));
+    }
+    Ok(())
+}
+
+async fn is_distributed(store: &dyn Store, backend: &ObjectName) -> Result<bool, Refusal> {
+    let reference = ObjectReference::of::<StorageBackend>(None, backend.clone());
+    Ok(get::<StorageBackend>(store, &reference, Consistency::Linearizable).await?.is_some_and(|backend| {
+        matches!(backend.specification.provider, StorageProviderSpecification::Distributed { .. })
+    }))
+}
+
+pub async fn check_clone(
+    store: &dyn Store,
+    reference: &ObjectReference,
+    specification: &Value,
+) -> Result<(), Refusal> {
+    if reference.kind != Volume::KIND {
+        return Ok(());
+    }
+    let Ok(clone) = serde_json::from_value::<VolumeSpecification>(specification.clone()) else {
+        return Ok(());
+    };
+    let Some(name) = &clone.source_snapshot else {
+        return Ok(());
+    };
+    if get::<Volume>(store, reference, Consistency::Linearizable).await?.is_some() {
+        return Ok(());
+    }
+    let snapshot = ObjectReference::of::<VolumeSnapshot>(reference.project.clone(), name.clone());
+    let Some(snapshot) = get::<VolumeSnapshot>(store, &snapshot, Consistency::Linearizable).await? else {
+        return Err(Refusal::Unready(format!("there is no snapshot named {name}")));
+    };
+    if snapshot.status.phase != SnapshotPhase::Ready {
+        return Err(Refusal::Unready(format!("snapshot {name} is not ready yet")));
+    }
+    let source =
+        ObjectReference::of::<Volume>(reference.project.clone(), snapshot.specification.volume.clone());
+    let source_backend = get::<Volume>(store, &source, Consistency::Linearizable)
+        .await?
+        .map(|volume| volume.specification.backend);
+    if source_backend.as_ref() != Some(&clone.backend) {
+        return Err(Refusal::Unready(format!(
+            "a clone of {name} must live on the same backend as its source volume"
+        )));
+    }
+    if clone.size_bytes() < snapshot.status.size_bytes {
+        return Err(Refusal::Unready(format!("a clone of {name} must be at least as large as the snapshot")));
+    }
+    if clone.encrypted && snapshot.status.wrapped_key.is_none() {
+        return Err(Refusal::Unready(String::from(
+            "a clone is encrypted exactly when its source is; this source is not encrypted",
+        )));
+    }
+    Ok(())
+}
+
+pub async fn snapshot_holders(
+    store: &dyn Store,
+    reference: &ObjectReference,
+) -> Result<Vec<String>, Refusal> {
+    let holders = match reference.kind.as_str() {
+        kind if kind == Volume::KIND => {
+            list::<VolumeSnapshot>(store, reference.project.as_ref(), Consistency::Linearizable)
+                .await?
+                .into_iter()
+                .filter(|snapshot| snapshot.specification.volume == reference.name)
+                .map(|snapshot| format!("snapshot {}", snapshot.metadata.name))
+                .collect()
+        }
+        kind if kind == VolumeSnapshot::KIND => {
+            list::<Volume>(store, reference.project.as_ref(), Consistency::Linearizable)
+                .await?
+                .into_iter()
+                .filter(|volume| volume.specification.source_snapshot.as_ref() == Some(&reference.name))
+                .map(|volume| format!("clone {}", volume.metadata.name))
+                .collect()
+        }
+        _ => Vec::new(),
+    };
+    Ok(holders)
 }
 
 pub async fn check_volume_growth(

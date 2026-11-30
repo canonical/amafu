@@ -22,6 +22,7 @@ Generated from the kind registry by `cargo rig reference`. Do not edit it by han
 | Vm | `/v1/vms` | 1 | project | members of the project |
 | Image | `/v1/images` | 1 | project | members of the project |
 | Volume | `/v1/volumes` | 1 | project | members of the project |
+| VolumeSnapshot | `/v1/volume-snapshots` | 1 | project | members of the project |
 | Network | `/v1/networks` | 1 | project | members of the project |
 | SecurityGroup | `/v1/security-groups` | 1 | project | members of the project |
 | NetworkEndpoint | `/v1/network-endpoints` | 1 | project | nodes |

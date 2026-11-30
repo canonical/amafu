@@ -7,7 +7,7 @@ use std::time::Duration;
 use amafu_domain::kinds::image::Image;
 use amafu_domain::kinds::storage_backend::{NamedProvider, StorageBackend};
 use amafu_domain::kinds::vm::{MigrationPhase, Vm, VmMigration, VmPhase, VmStatus};
-use amafu_domain::kinds::volume::Volume;
+use amafu_domain::kinds::volume::{Volume, VolumeStatus};
 use amafu_domain::{Change, NodeName, Object, ObjectId, ObjectReference};
 use amafu_interfaces::objects::{apply, get, list, remove, update_status};
 use amafu_interfaces::{
@@ -200,8 +200,8 @@ impl ComputeController {
             .unwrap_or_default()
             .into_iter()
             .filter_map(|(target, _)| match target {
-                AttachTarget::Distributed { volume, size_bytes, qos, .. } => {
-                    Some((volume, AttachedVolume { size_bytes, qos }))
+                AttachTarget::Distributed { volume, size_bytes, qos, generation, .. } => {
+                    Some((volume, AttachedVolume { size_bytes, qos, generation }))
                 }
                 _ => None,
             })
@@ -226,18 +226,35 @@ impl ComputeController {
         Ok(())
     }
 
+    async fn confirm_generations(&self, confirmed: &[(ObjectReference, u64)]) -> Result<(), ActionError> {
+        for (volume, generation) in confirmed {
+            update_status::<Volume>(self.store(), volume, |current| {
+                let provisioned = current.status.provisioned.as_ref()?;
+                (provisioned.device_generation < *generation).then(|| {
+                    let mut provisioned = provisioned.clone();
+                    provisioned.device_generation = *generation;
+                    VolumeStatus { provisioned: Some(provisioned), ..current.status.clone() }
+                })
+            })
+            .await?;
+        }
+        Ok(())
+    }
+
     async fn target_of(&self, attachment: &VolumeAttachment) -> Result<AttachTarget, ActionError> {
         let provider = self.services.storage.provider(&attachment.backend)?;
         match provider.export_to_node(&attachment.provisioned, &self.node).await? {
-            AttachTarget::Distributed { backend, volume, size_bytes, wrapped_key, .. } => {
-                Ok(AttachTarget::Distributed {
-                    backend,
-                    volume,
-                    size_bytes,
-                    qos: attachment.qos,
-                    wrapped_key,
-                })
-            }
+            AttachTarget::Distributed {
+                backend, volume, size_bytes, wrapped_key, generation, bases, ..
+            } => Ok(AttachTarget::Distributed {
+                backend,
+                volume,
+                size_bytes,
+                qos: attachment.qos,
+                wrapped_key,
+                generation,
+                bases,
+            }),
             target => Ok(target),
         }
     }
@@ -396,6 +413,7 @@ impl Controller for ComputeController {
             ComputeAction::StopVm(vm_id) => self.services.hypervisor.stop(&vm_id, STOP_GRACE_PERIOD).await,
             ComputeAction::ReleaseVolumes(attachments) => self.release(&attachments).await,
             ComputeAction::AdjustVolumes { vm_id, adjustments } => self.adjust(&vm_id, &adjustments).await,
+            ComputeAction::ConfirmGenerations(confirmed) => self.confirm_generations(&confirmed).await,
             ComputeAction::ReportPhase { observed_generation, status } => {
                 apply::<Vm>(
                     self.store(),

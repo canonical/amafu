@@ -105,6 +105,7 @@ pub async fn create_root_volume(
         source_image: Some(image),
         qos: None,
         encrypted: false,
+        source_snapshot: None,
     };
     let labels =
         if disk.is_kept { BTreeMap::new() } else { BTreeMap::from([(ROOT_OF.to_owned(), vm.to_string())]) };

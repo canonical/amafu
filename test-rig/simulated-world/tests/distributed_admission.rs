@@ -175,6 +175,7 @@ mod distributed_admission {
             source_image: Some(ObjectName::new("noble").unwrap()),
             qos: None,
             encrypted: false,
+            source_snapshot: None,
         };
         let refused =
             client.create::<Volume>(&ObjectName::new("root").unwrap(), &from_image).await.unwrap_err();
@@ -237,6 +238,7 @@ mod distributed_admission {
                     source_image: None,
                     qos: None,
                     encrypted: false,
+                    source_snapshot: None,
                 };
                 client
                     .update::<Volume>(name.as_str(), &specification, Some(current.metadata.generation))
@@ -250,6 +252,7 @@ mod distributed_admission {
                 source_image: None,
                 qos: None,
                 encrypted: false,
+                source_snapshot: None,
             };
             client.create::<Volume>(&ObjectName::new(name).unwrap(), &specification).await.unwrap();
         }

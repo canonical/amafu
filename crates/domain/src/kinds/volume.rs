@@ -31,6 +31,8 @@ pub struct VolumeSpecification {
     pub qos: Option<VolumeQos>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub encrypted: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_snapshot: Option<ObjectName>,
 }
 
 #[allow(clippy::trivially_copy_pass_by_ref)]
@@ -152,6 +154,78 @@ pub struct ProvisionedVolume {
     pub wrapped_key: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub node: Option<NodeName>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub generation: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub device_generation: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bases: Vec<VolumeBase>,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_zero(value: &u64) -> bool {
+    *value == 0
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VolumeBase {
+    pub identifier: String,
+    pub generation: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VolumeSnapshot;
+
+impl Resource for VolumeSnapshot {
+    const KIND: &'static str = "VolumeSnapshot";
+    const PLURAL_NAME: &'static str = "volume-snapshots";
+    const VERSION: u32 = 1;
+    const SCOPE: Scope = Scope::Project;
+    type Specification = VolumeSnapshotSpecification;
+    type Status = VolumeSnapshotStatus;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VolumeSnapshotSpecification {
+    pub volume: ObjectName,
+}
+
+impl Validate for VolumeSnapshotSpecification {
+    fn validate(&self) -> Result<(), ValidationError> {
+        Ok(())
+    }
+
+    fn validate_update(&self, previous: &Self) -> Result<(), ValidationError> {
+        let mut error = ValidationError::new();
+        error.check(self == previous, "specification", "a snapshot cannot be changed once taken");
+        error.into_result()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SnapshotPhase {
+    #[default]
+    Pending,
+    Ready,
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct VolumeSnapshotStatus {
+    pub phase: SnapshotPhase,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<VolumeBase>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chain: Vec<VolumeBase>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub size_bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wrapped_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -193,6 +267,7 @@ mod tests {
             source_image: None,
             qos: None,
             encrypted: false,
+            source_snapshot: None,
         }
     }
 

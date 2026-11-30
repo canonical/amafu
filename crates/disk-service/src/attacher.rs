@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use amafu_domain::kinds::storage_placement::StoragePlacementSpecification;
-use amafu_domain::kinds::volume::VolumeQos;
+use amafu_domain::kinds::volume::{VolumeBase, VolumeQos};
 use amafu_domain::{NodeName, ObjectName};
 use amafu_interfaces::placements::read_placement;
 use amafu_interfaces::{ActionError, AttachTarget, StorageProtocol, Store, VolumeAttacher};
@@ -35,6 +35,8 @@ struct Launch {
     size_bytes: u64,
     qos: Option<VolumeQos>,
     wrapped_key: Option<String>,
+    generation: u64,
+    bases: Vec<VolumeBase>,
 }
 
 fn failure(reason: impl std::fmt::Display) -> ActionError {
@@ -130,6 +132,8 @@ impl DistributedAttacher {
             qos: launch.qos,
             wrapped_key: launch.wrapped_key,
             key,
+            generation: launch.generation,
+            bases: launch.bases,
         };
         self.start(&device)?;
         let deadline = tokio::time::Instant::now() + READY_WITHIN;
@@ -160,6 +164,8 @@ impl DistributedAttacher {
                 size_bytes: state.size_bytes,
                 qos: state.qos,
                 wrapped_key: state.wrapped_key.clone(),
+                generation: state.generation,
+                bases: state.bases.clone(),
             };
             if let Err(error) = self.launch(&state.backend, state.volume, launch, Some(id)).await {
                 tracing::error!(%error, volume = %state.volume, "a volume device whose process ended cannot be taken over");
@@ -193,7 +199,9 @@ impl VolumeAttacher for DistributedAttacher {
     }
 
     async fn attach(&self, target: &AttachTarget) -> Result<PathBuf, ActionError> {
-        let AttachTarget::Distributed { backend, volume, size_bytes, qos, wrapped_key } = target else {
+        let AttachTarget::Distributed { backend, volume, size_bytes, qos, wrapped_key, generation, bases } =
+            target
+        else {
             return Err(ActionError::invalid("the target does not suit this attacher"));
         };
         let volume: Uuid = volume.parse().map_err(failure)?;
@@ -201,7 +209,13 @@ impl VolumeAttacher for DistributedAttacher {
             return Ok(state.device);
         }
         let crashed = read_state(&self.state_file(volume)).as_ref().and_then(crashed_device);
-        let launch = Launch { size_bytes: *size_bytes, qos: *qos, wrapped_key: wrapped_key.clone() };
+        let launch = Launch {
+            size_bytes: *size_bytes,
+            qos: *qos,
+            wrapped_key: wrapped_key.clone(),
+            generation: *generation,
+            bases: bases.clone(),
+        };
         self.launch(backend, volume, launch, crashed).await
     }
 
@@ -240,15 +254,16 @@ impl VolumeAttacher for DistributedAttacher {
     }
 
     async fn adjust(&self, target: &AttachTarget) -> Result<(), ActionError> {
-        let AttachTarget::Distributed { volume, size_bytes, qos, .. } = target else {
+        let AttachTarget::Distributed { volume, size_bytes, qos, generation, .. } = target else {
             return Err(ActionError::invalid("the target does not suit this attacher"));
         };
         let volume: Uuid = volume.parse().map_err(failure)?;
         let state = self
             .running_state(volume)
             .ok_or_else(|| failure(format!("the device for volume {volume} is not running")))?;
-        if state.qos != *qos {
-            let limits = serde_json::to_vec(&LimitsRecord { limits: *qos }).map_err(failure)?;
+        if state.qos != *qos || state.generation < *generation {
+            let limits = serde_json::to_vec(&LimitsRecord { limits: *qos, generation: *generation })
+                .map_err(failure)?;
             std::fs::write(limits_file(&self.state_file(volume)), limits).map_err(failure)?;
         }
         if state.size_bytes >= *size_bytes {
@@ -282,6 +297,8 @@ impl VolumeAttacher for DistributedAttacher {
                     size_bytes: state.size_bytes,
                     qos: state.qos,
                     wrapped_key: state.wrapped_key,
+                    generation: state.generation,
+                    bases: state.bases,
                 };
                 (target, state.device)
             })
@@ -303,6 +320,8 @@ mod tests {
             device_id,
             qos: None,
             wrapped_key: None,
+            generation: 0,
+            bases: Vec::new(),
         }
     }
 
