@@ -157,6 +157,22 @@ impl PlacementGroup {
     }
 
     #[must_use]
+    pub fn promoted(&self, disk: DiskId) -> Option<Self> {
+        if self.role_of(disk) != Some(MemberRole::Recovering) {
+            return None;
+        }
+        let mut members: Vec<GroupMember> =
+            self.members.iter().filter(|member| member.disk != disk).copied().collect();
+        members.push(GroupMember { disk, role: MemberRole::Active });
+        Some(Self { epoch: self.epoch + 1, members })
+    }
+
+    #[must_use]
+    pub fn is_promotion_to(&self, next: &Self) -> bool {
+        self.recovering_members().any(|disk| self.promoted(disk).as_ref() == Some(next))
+    }
+
+    #[must_use]
     pub fn role_of(&self, disk: DiskId) -> Option<MemberRole> {
         self.members.iter().find(|member| member.disk == disk).map(|member| member.role)
     }

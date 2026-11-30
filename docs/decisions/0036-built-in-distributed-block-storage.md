@@ -264,10 +264,12 @@ Each step is a set of small commits and leaves the cluster working.
   checksum mismatches and are repaired from another copy.
 - **Disk names:** nodes have no udev, so a node links `/dev/disk/by-id` names itself, from each disk's WWID, or from
   its bus, model and serial.
-- **Compute-only nodes** report their disks and serve extents. They cannot write placements, so a recovered copy whose
-  primary sits on a compute-only node waits for a core member to promote it. Lifting this needs a narrowly checked
-  promotion path for nodes.
-- **The volume device process is not sandboxed yet.** It needs the ublk control device and the network.
+- **Compute-only nodes** report their disks and serve extents. They may change a placement only to promote a
+  recovered copy in a group whose primary is one of their own disks: every changed group must be exactly one
+  recovering member becoming active at the next epoch, and nothing else in the object may change.
+- **The volume device process** runs in its own cgroup (2 CPUs, 1 GiB, 1024 tasks), may write only to `/dev` and its
+  state directory, and runs under the same forbidden-system-call filter as Cloud Hypervisor, with internet sockets
+  allowed. It keeps io_uring, which ublk needs.
 
 ### Failures tested on the lab (26.11.53, three nodes, copies=3)
 

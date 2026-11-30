@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use amafu_domain::access::Verb;
 use amafu_domain::registry::{self, KindDescriptor};
-use amafu_domain::slice::{NodeSlice, SUBSCRIBED_KINDS, depends_on_hosted_vms};
+use amafu_domain::slice::{NodeSlice, SUBSCRIBED_KINDS, depends_on_hosted_vms, depends_on_own_disks};
 use amafu_domain::{NodeName, ObjectId, ObjectName, ObjectReference, ProjectName};
 use amafu_interfaces::node_lease::{
     acquire_node_lease, admit_node_write, lease_reference, node_fence, renew_node_lease, surrender_node_lease,
@@ -187,7 +187,15 @@ async fn slice_of(store: &dyn Store, node: &NodeName) -> Result<NodeSlice, Store
 }
 
 async fn slice_for(store: &dyn Store, node: &NodeName, kind: &str) -> Result<NodeSlice, StoreError> {
-    if depends_on_hosted_vms(kind) { slice_of(store, node).await } else { Ok(NodeSlice::new(node.clone())) }
+    if depends_on_hosted_vms(kind) {
+        return slice_of(store, node).await;
+    }
+    let mut slice = NodeSlice::new(node.clone());
+    if depends_on_own_disks(kind) {
+        let devices = store.list("BlockDevice", None, Consistency::Linearizable).await?;
+        slice.learn_disks(devices.iter().map(|record| &record.object));
+    }
+    Ok(slice)
 }
 
 fn reference_of(kind: &KindDescriptor, object: &Value) -> Option<ObjectReference> {

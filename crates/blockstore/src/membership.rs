@@ -63,13 +63,7 @@ pub fn next(current: &PlacementGroup, view: &GroupView<'_>) -> PlacementGroup {
 
 #[must_use]
 pub fn promote(current: &PlacementGroup, disk: DiskId) -> Option<PlacementGroup> {
-    if current.role_of(disk) != Some(MemberRole::Recovering) {
-        return None;
-    }
-    let mut members: Vec<GroupMember> =
-        current.members.iter().filter(|member| member.disk != disk).copied().collect();
-    members.push(GroupMember { disk, role: MemberRole::Active });
-    Some(PlacementGroup { epoch: current.epoch + 1, members })
+    current.promoted(disk)
 }
 
 #[cfg(test)]

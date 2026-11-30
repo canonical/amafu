@@ -2,7 +2,9 @@ use std::collections::BTreeSet;
 
 use serde_json::Value;
 
+use crate::kinds::block_device::{BlockDeviceStatus, DiskId};
 use crate::kinds::node::NodeRole;
+use crate::kinds::storage_placement::PlacementGroup;
 use crate::name::NodeName;
 
 const CLUSTER_WIDE_KINDS: &[&str] = &[
@@ -106,12 +108,33 @@ fn node_set(object: &Value, pointer: &str) -> BTreeSet<String> {
         .unwrap_or_default()
 }
 
+#[must_use]
+pub fn depends_on_own_disks(kind: &str) -> bool {
+    matches!(kind, "StoragePlacement" | "StoragePlacementShard")
+}
+
+fn without_groups(object: &Value) -> Value {
+    let mut stripped = without_status(object);
+    if let Some(metadata) = stripped.get_mut("metadata").and_then(Value::as_object_mut) {
+        metadata.remove("generation");
+    }
+    if let Some(specification) = stripped.get_mut("specification").and_then(Value::as_object_mut) {
+        specification.remove("groups");
+    }
+    stripped
+}
+
+fn groups_of(object: &Value) -> Option<Vec<PlacementGroup>> {
+    serde_json::from_value(object.pointer("/specification/groups")?.clone()).ok()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NodeSlice {
     node: NodeName,
     hosted_vms: BTreeSet<ProjectAndName>,
     hosted_projects: BTreeSet<String>,
     used_volumes: BTreeSet<ProjectAndName>,
+    own_disks: BTreeSet<DiskId>,
 }
 
 impl NodeSlice {
@@ -122,7 +145,34 @@ impl NodeSlice {
             hosted_vms: BTreeSet::new(),
             hosted_projects: BTreeSet::new(),
             used_volumes: BTreeSet::new(),
+            own_disks: BTreeSet::new(),
         }
+    }
+
+    pub fn learn_disks<'devices>(&mut self, devices: impl IntoIterator<Item = &'devices Value>) {
+        self.own_disks = devices
+            .into_iter()
+            .filter(|device| names_node(device, "/specification/node", &self.node))
+            .filter_map(|device| {
+                serde_json::from_value::<BlockDeviceStatus>(device.get("status")?.clone()).ok()
+            })
+            .filter_map(|status| status.claimed_disk())
+            .collect();
+    }
+
+    fn only_promotes_where_it_is_primary(&self, current: &Value, updated: &Value) -> bool {
+        let (Some(before), Some(after)) = (groups_of(current), groups_of(updated)) else {
+            return false;
+        };
+        let changed: Vec<(&PlacementGroup, &PlacementGroup)> =
+            before.iter().zip(&after).filter(|(old, new)| old != new).collect();
+        without_groups(current) == without_groups(updated)
+            && before.len() == after.len()
+            && !changed.is_empty()
+            && changed.iter().all(|(old, new)| {
+                old.primary().is_some_and(|primary| self.own_disks.contains(&primary))
+                    && old.is_promotion_to(new)
+            })
     }
 
     #[must_use]
@@ -255,6 +305,9 @@ impl NodeSlice {
         if kind == "BlockDevice" {
             return names_node(current, "/specification/node", &self.node)
                 && names_node(updated, "/specification/node", &self.node);
+        }
+        if depends_on_own_disks(kind) {
+            return self.only_promotes_where_it_is_primary(current, updated);
         }
         if !changes_only_status(current, updated) {
             return false;
@@ -601,5 +654,53 @@ mod tests {
         assert!(slice.includes("StoragePlacement", &json!({"metadata": {"name": "pool"}})));
         let placement = json!({"metadata": {"name": "pool"}, "specification": {"groups": []}});
         assert!(!slice.may_write(&roles, "StoragePlacement", Some(&placement), Some(&placement)));
+    }
+
+    #[test]
+    fn a_node_may_promote_a_recovered_copy_only_where_its_own_disk_is_primary() {
+        let mine = "00000000-0000-0000-0000-000000000001";
+        let theirs = "00000000-0000-0000-0000-000000000002";
+        let recovered = "00000000-0000-0000-0000-000000000003";
+        let mut slice = NodeSlice::new(NodeName::new("node-1").unwrap());
+        slice.learn_disks(&[
+            json!({"specification": {"node": "node-1"}, "status": {"state": "claimed", "backend": "pool", "disk": mine}}),
+            json!({"specification": {"node": "node-2"}, "status": {"state": "claimed", "backend": "pool", "disk": theirs}}),
+        ]);
+        let roles = BTreeSet::from([NodeRole::Compute]);
+        let group = |primary: &str, epoch: u64, recovering_role: &str| {
+            json!({"epoch": epoch, "members": [
+                {"disk": primary, "role": "active"},
+                {"disk": recovered, "role": recovering_role},
+            ]})
+        };
+        let promoted = |primary: &str| {
+            json!({"epoch": 2, "members": [
+                {"disk": primary, "role": "active"},
+                {"disk": recovered, "role": "active"},
+            ]})
+        };
+        let shard = |groups: Vec<Value>, generation: u64| {
+            json!({"metadata": {"name": "pool-shard-0", "generation": generation},
+                   "specification": {"backend": "pool", "first_group": 0, "groups": groups}})
+        };
+        let before = shard(vec![group(mine, 1, "recovering"), group(theirs, 1, "recovering")], 4);
+        let own = shard(vec![promoted(mine), group(theirs, 1, "recovering")], 5);
+        let other = shard(vec![group(mine, 1, "recovering"), promoted(theirs)], 5);
+        let demoted = shard(
+            vec![
+                json!({"epoch": 2, "members": [{"disk": mine, "role": "recovering"}]}),
+                group(theirs, 1, "recovering"),
+            ],
+            5,
+        );
+        let moved = json!({"metadata": {"name": "pool-shard-0", "generation": 5},
+                           "specification": {"backend": "other", "first_group": 0,
+                                             "groups": [promoted(mine), group(theirs, 1, "recovering")]}});
+        assert!(slice.may_write(&roles, "StoragePlacementShard", Some(&before), Some(&own)));
+        assert!(!slice.may_write(&roles, "StoragePlacementShard", Some(&before), Some(&other)));
+        assert!(!slice.may_write(&roles, "StoragePlacementShard", Some(&before), Some(&demoted)));
+        assert!(!slice.may_write(&roles, "StoragePlacementShard", Some(&before), Some(&moved)));
+        assert!(!slice.may_write(&roles, "StoragePlacementShard", Some(&before), Some(&before)));
+        assert!(!slice.may_write(&roles, "StoragePlacementShard", Some(&before), None));
     }
 }
