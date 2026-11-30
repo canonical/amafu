@@ -326,6 +326,16 @@ impl ExtentStore {
     }
 
     pub fn put_whole(&self, extent: ExtentAddress, version: u64, data: &[u8]) -> Result<(), ExtentError> {
+        self.put_whole_in(extent, version, 0, data)
+    }
+
+    pub fn put_whole_in(
+        &self,
+        extent: ExtentAddress,
+        version: u64,
+        label: u64,
+        data: &[u8],
+    ) -> Result<(), ExtentError> {
         if data.len() as u64 != EXTENT_BYTES {
             return Err(ExtentError::Unaligned);
         }
@@ -341,7 +351,20 @@ impl ExtentStore {
             )
             .collect();
         slot.version = version;
+        slot.label = label;
         self.commit(extent, slot)
+    }
+
+    #[must_use]
+    pub fn holds_as_of(&self, extent: ExtentAddress, snapshot: Option<u64>) -> bool {
+        let index = self.index();
+        match snapshot {
+            None => index.by_extent.contains_key(&extent),
+            Some(snapshot) => {
+                index.by_extent.get(&extent).is_some_and(|slot| slot.label < snapshot)
+                    || index.frozen.range((extent, 0)..(extent, snapshot)).next().is_some()
+            }
+        }
     }
 
     pub fn discard_in(

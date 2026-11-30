@@ -3,9 +3,9 @@ use std::sync::{Arc, PoisonError, RwLock};
 
 use amafu_api::node_identity::PeerCertificate;
 use amafu_blockstore::protocol::{
-    Adopt, ClientDiscard, ClientRead, ClientWrite, DeleteExtents, FetchExtent, ForgetVolume, GroupInventory,
-    OLDEST_PROTOCOL_VERSION, Outcome, PROTOCOL_HEADER, PROTOCOL_VERSION, Ping, REQUEST_HEADER,
-    ReplicatedWrite, VERSION_HEADER, WholeExtent, paths, speaks,
+    ABSENT_HEADER, Adopt, ClientDiscard, ClientRead, ClientWrite, DeleteExtents, FetchExtent, ForgetVolume,
+    GroupInventory, OLDEST_PROTOCOL_VERSION, Outcome, PROTOCOL_HEADER, PROTOCOL_VERSION, Ping,
+    REQUEST_HEADER, ReplicatedWrite, VERSION_HEADER, WholeExtent, paths, speaks,
 };
 use amafu_blockstore::rules::Refusal;
 use amafu_domain::NodeName;
@@ -219,7 +219,8 @@ async fn client_read(
         return forbidden("a node reads only in its own name").into_response();
     }
     match call.disk.client_read(call.request).await {
-        Ok(data) => data.into_response(),
+        Ok((data, false)) => data.into_response(),
+        Ok((data, true)) => ([(ABSENT_HEADER, "true")], data).into_response(),
         Err(refusal) => refused(refusal),
     }
 }

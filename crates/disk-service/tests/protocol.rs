@@ -245,23 +245,43 @@ mod protocol {
         }
 
         async fn write(&self, extent: ExtentAddress, byte: u8) -> Answer<()> {
+            self.write_in(extent, byte, 0).await
+        }
+
+        async fn write_in(&self, extent: ExtentAddress, byte: u8, generation: u64) -> Answer<()> {
             let (group, epoch, primary) = self.primary_of(extent);
-            let request =
-                ClientWrite { stamp: Stamp { group, epoch, client: self.client.clone() }, extent, offset: 0 };
+            let request = ClientWrite {
+                stamp: Stamp { group, epoch, client: self.client.clone() },
+                extent,
+                offset: 0,
+                generation,
+            };
             self.service(primary).client_write(request, Bytes::from(vec![byte; 4096])).await
         }
 
-        async fn read(&self, extent: ExtentAddress) -> Answer<Vec<u8>> {
+        async fn read_as_of(&self, extent: ExtentAddress, as_of: Option<u64>) -> Answer<(Vec<u8>, bool)> {
             let (group, epoch, primary) = self.primary_of(extent);
             let stamp = Stamp { group, epoch, client: self.client.clone() };
-            let request = ClientRead { stamp, extent, offset: 0, length: BLOCK_BYTES };
-            Ok(self.service(primary).client_read(request).await?.to_vec())
+            let request = ClientRead { stamp, extent, offset: 0, length: BLOCK_BYTES, as_of };
+            let (data, is_absent) = self.service(primary).client_read(request).await?;
+            Ok((data.to_vec(), is_absent))
+        }
+
+        async fn read(&self, extent: ExtentAddress) -> Answer<Vec<u8>> {
+            Ok(self.read_as_of(extent, None).await?.0)
         }
 
         async fn discard(&self, extent: ExtentAddress) -> Answer<()> {
+            self.discard_in(extent, 0).await
+        }
+
+        async fn discard_in(&self, extent: ExtentAddress, generation: u64) -> Answer<()> {
             let (group, epoch, primary) = self.primary_of(extent);
-            let request =
-                ClientDiscard { stamp: Stamp { group, epoch, client: self.client.clone() }, extent };
+            let request = ClientDiscard {
+                stamp: Stamp { group, epoch, client: self.client.clone() },
+                extent,
+                generation,
+            };
             self.service(primary).client_discard(request).await
         }
 
@@ -299,6 +319,27 @@ mod protocol {
         assert_eq!(cluster.read(extent(0)).await.unwrap(), vec![7; 4096]);
         for member in [disk(1), disk(2), disk(3)] {
             assert_eq!(cluster.version_on(member, extent(0)), Some(1), "{member}");
+        }
+    }
+
+    #[tokio::test]
+    async fn every_copy_keeps_what_a_snapshot_saw_and_a_discard_leaves_the_snapshot_readable() {
+        let cluster = Cluster::of_three().await;
+        cluster.write_in(extent(4), 1, 0).await.unwrap();
+        cluster.write_in(extent(4), 2, 1).await.unwrap();
+        assert_eq!(cluster.read(extent(4)).await.unwrap(), vec![2; 4096]);
+        assert_eq!(cluster.read_as_of(extent(4), Some(1)).await.unwrap(), (vec![1; 4096], false));
+        assert_eq!(cluster.read_as_of(extent(5), Some(1)).await.unwrap(), (vec![0; 4096], true));
+        assert_eq!(cluster.read_as_of(extent(5), None).await.unwrap(), (vec![0; 4096], true));
+        cluster.discard_in(extent(4), 2).await.unwrap();
+        assert_eq!(cluster.read(extent(4)).await.unwrap(), vec![0; 4096]);
+        assert_eq!(cluster.read_as_of(extent(4), Some(1)).await.unwrap().0, vec![1; 4096]);
+        assert_eq!(cluster.read_as_of(extent(4), Some(2)).await.unwrap().0, vec![2; 4096]);
+        for member in [disk(1), disk(2), disk(3)] {
+            let index = usize::try_from(member.0.as_u128() - 1).unwrap();
+            let store = ExtentStore::open(cluster.disks[index].path()).unwrap();
+            assert_eq!(store.read_as_of(extent(4), 1, 0, BLOCK_BYTES).unwrap(), vec![1; 4096], "{member}");
+            assert_eq!(store.read_as_of(extent(4), 2, 0, BLOCK_BYTES).unwrap(), vec![2; 4096], "{member}");
         }
     }
 

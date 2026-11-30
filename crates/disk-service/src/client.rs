@@ -193,6 +193,7 @@ impl ExtentClient {
                         extent: span.extent,
                         offset: span.offset,
                         length: span.length,
+                        as_of: None,
                     };
                     match self.send(&target, paths::CLIENT_READ, &request, Bytes::new()).await {
                         Ok(reply) if reply.status == StatusCode::OK => return Ok(reply.body),
@@ -222,8 +223,12 @@ impl ExtentClient {
         loop {
             let (refresh, reason) = match self.target_for(span).await {
                 Ok(target) => {
-                    let request =
-                        ClientWrite { stamp: target.stamp.clone(), extent: span.extent, offset: span.offset };
+                    let request = ClientWrite {
+                        stamp: target.stamp.clone(),
+                        extent: span.extent,
+                        offset: span.offset,
+                        generation: 0,
+                    };
                     match self.send(&target, paths::CLIENT_WRITE, &request, part.clone()).await {
                         Ok(reply) => match serde_json::from_slice::<Outcome>(&reply.body) {
                             Ok(Outcome::Done) => return Ok(()),
@@ -269,7 +274,8 @@ impl ExtentClient {
         loop {
             let (refresh, reason) = match self.target_for(span).await {
                 Ok(target) => {
-                    let request = ClientDiscard { stamp: target.stamp.clone(), extent: span.extent };
+                    let request =
+                        ClientDiscard { stamp: target.stamp.clone(), extent: span.extent, generation: 0 };
                     match self.send(&target, paths::CLIENT_DISCARD, &request, Bytes::new()).await {
                         Ok(reply) if reply.status == StatusCode::NOT_FOUND => {
                             return self.write_zeros(span).await;

@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use amafu_blockstore::protocol::{
     Adopt, ClientDiscard, ClientRead, ClientWrite, DeleteExtents, FetchExtent, GroupInventory,
-    InventoryEntry, Outcome, Ping, ReplicatedWrite, WholeExtent,
+    InventoryEntry, Outcome, Ping, ReplicatedWrite, Tombstone, WholeExtent,
 };
 use amafu_blockstore::recovery::{ExtentVersions, differences};
 use amafu_blockstore::rules::{
@@ -226,7 +226,8 @@ impl DiskService {
         let Some((version, data)) = self.on_disk(move |extents| extents.whole(extent)).await? else {
             return Ok(());
         };
-        let request = WholeExtent { stamp: stamp.clone(), sender: self.me, extent, version };
+        let label = self.extents.label(extent).unwrap_or_default();
+        let request = WholeExtent { stamp: stamp.clone(), sender: self.me, extent, version, label };
         self.peers.put_whole(to, &request, Bytes::from(data)).await.map_err(unreachable_peer).and_then(done)
     }
 
@@ -249,8 +250,9 @@ impl DiskService {
             .ok_or(Refusal::UnknownGroup { group: request.stamp.group })?;
         let _extent = self.extent_locks.lock(&request.extent).await;
         let version = next_version(self.extents.version(request.extent));
-        let (extent, offset, written) = (request.extent, request.offset, data.clone());
-        self.on_guest_path(move |extents| extents.write(extent, offset, &written, version))
+        let (extent, offset, written, generation) =
+            (request.extent, request.offset, data.clone(), request.generation);
+        self.on_guest_path(move |extents| extents.write_in(extent, offset, &written, version, generation))
             .await
             .map_err(failed)?;
         let replicated = ReplicatedWrite {
@@ -259,6 +261,7 @@ impl DiskService {
             extent: request.extent,
             offset: request.offset,
             version,
+            generation,
         };
         let is_reachable =
             |disk: &DiskId| placement.disks.get(disk).is_some_and(|placed| placed.is_reachable);
@@ -288,13 +291,15 @@ impl DiskService {
         let group = placement
             .group(request.stamp.group)
             .ok_or(Refusal::UnknownGroup { group: request.stamp.group })?;
-        let extent = request.extent;
+        let (extent, generation) = (request.extent, request.generation);
         let _extent = self.extent_locks.lock(&extent).await;
-        self.on_disk(move |extents| extents.delete(extent)).await?;
+        let version = next_version(self.extents.version(extent));
+        self.on_disk(move |extents| extents.discard_in(extent, version, generation)).await?;
         let deletion = DeleteExtents {
             stamp: self.stamp(request.stamp.group, request.stamp.epoch),
             sender: self.me,
             extents: vec![extent],
+            tombstone: Some(Tombstone { version, generation }),
         };
         let is_reachable =
             |disk: &DiskId| placement.disks.get(disk).is_some_and(|placed| placed.is_reachable);
@@ -317,16 +322,21 @@ impl DiskService {
         Ok(())
     }
 
-    pub async fn client_read(&self, request: ClientRead) -> Answer<Bytes> {
+    pub async fn client_read(&self, request: ClientRead) -> Answer<(Bytes, bool)> {
         self.recovery.note_guest_io(Instant::now());
         let placement = self.as_primary(&request.stamp).await?;
-        let (extent, offset, length) = (request.extent, request.offset, request.length);
-        match self.on_guest_path(move |extents| extents.read(extent, offset, length)).await {
-            Ok(data) => Ok(Bytes::from(data)),
+        let (extent, offset, length, as_of) = (request.extent, request.offset, request.length, request.as_of);
+        let is_absent = !self.extents.holds_as_of(extent, as_of);
+        let read = move |extents: &ExtentStore| match as_of {
+            Some(snapshot) => extents.read_as_of(extent, snapshot, offset, length),
+            None => extents.read(extent, offset, length),
+        };
+        match self.on_guest_path(read).await {
+            Ok(data) => Ok((Bytes::from(data), is_absent)),
             Err(ExtentError::Corrupt { .. }) => {
                 tracing::warn!(?extent, "a damaged extent is repaired from another copy before it is read");
                 self.repair(&placement, request.stamp.group, extent).await?;
-                Ok(Bytes::from(self.on_disk(move |extents| extents.read(extent, offset, length)).await?))
+                Ok((Bytes::from(self.on_disk(read).await?), is_absent))
             }
             Err(error) => Err(failed(error)),
         }
@@ -354,10 +364,13 @@ impl DiskService {
         let _extent = self.extent_locks.lock(&request.extent).await;
         match on_replicated_write(self.extents.version(request.extent), request.version) {
             Replicated::Apply => {
-                let (extent, offset, version) = (request.extent, request.offset, request.version);
-                self.on_guest_path(move |extents| extents.write(extent, offset, &data, version))
-                    .await
-                    .map_err(failed)
+                let (extent, offset, version, generation) =
+                    (request.extent, request.offset, request.version, request.generation);
+                self.on_guest_path(move |extents| {
+                    extents.write_in(extent, offset, &data, version, generation)
+                })
+                .await
+                .map_err(failed)
             }
             Replicated::AlreadyApplied => Ok(()),
             Replicated::NeedsWholeExtent { have } => Err(Refusal::Stale { have }),
@@ -370,8 +383,8 @@ impl DiskService {
         if self.extents.version(request.extent).is_some_and(|have| have >= request.version) {
             return Ok(());
         }
-        let (extent, version) = (request.extent, request.version);
-        self.on_disk(move |extents| extents.put_whole(extent, version, &data)).await
+        let (extent, version, label) = (request.extent, request.version, request.label);
+        self.on_disk(move |extents| extents.put_whole_in(extent, version, label, &data)).await
     }
 
     pub async fn fetch_whole(&self, request: FetchExtent) -> Answer<Option<FetchedExtent>> {
@@ -400,7 +413,12 @@ impl DiskService {
         self.checked(|view| check_replication(view, &request.stamp, request.sender)).await?;
         for extent in request.extents {
             let _extent = self.extent_locks.lock(&extent).await;
-            self.on_disk(move |extents| extents.delete(extent)).await?;
+            match request.tombstone {
+                Some(Tombstone { version, generation }) => {
+                    self.on_disk(move |extents| extents.discard_in(extent, version, generation)).await?;
+                }
+                None => self.on_disk(move |extents| extents.delete(extent)).await?,
+            }
         }
         Ok(())
     }
@@ -544,7 +562,8 @@ impl DiskService {
             self.send_whole(promotion.disk, &stamp, extent).await?;
         }
         if !missing.to_delete.is_empty() {
-            let request = DeleteExtents { stamp, sender: self.me, extents: missing.to_delete };
+            let request =
+                DeleteExtents { stamp, sender: self.me, extents: missing.to_delete, tombstone: None };
             self.peers.delete(promotion.disk, &request).await.map_err(unreachable_peer).and_then(done)?;
         }
         Ok(false)

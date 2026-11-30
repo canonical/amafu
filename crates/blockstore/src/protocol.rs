@@ -28,12 +28,29 @@ pub struct ClientWrite {
     pub stamp: Stamp,
     pub extent: ExtentAddress,
     pub offset: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub generation: u64,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_zero(value: &u64) -> bool {
+    *value == 0
+}
+
+pub const ABSENT_HEADER: &str = "x-amafu-extent-absent";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Tombstone {
+    pub version: u64,
+    pub generation: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClientDiscard {
     pub stamp: Stamp,
     pub extent: ExtentAddress,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub generation: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -42,6 +59,8 @@ pub struct ClientRead {
     pub extent: ExtentAddress,
     pub offset: u64,
     pub length: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub as_of: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,6 +70,8 @@ pub struct ReplicatedWrite {
     pub extent: ExtentAddress,
     pub offset: u64,
     pub version: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub generation: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,6 +80,8 @@ pub struct WholeExtent {
     pub sender: DiskId,
     pub extent: ExtentAddress,
     pub version: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub label: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -79,6 +102,8 @@ pub struct DeleteExtents {
     pub stamp: Stamp,
     pub sender: DiskId,
     pub extents: Vec<ExtentAddress>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tombstone: Option<Tombstone>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
