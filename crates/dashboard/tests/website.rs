@@ -17,7 +17,7 @@ mod website {
     #[tokio::test]
     async fn website_pages_are_served() {
         let app = app();
-        for path in ["/website", "/website/images", "/website/docs", "/website/site.css", "/website/site.js"] {
+        for path in ["/", "/images", "/docs", "/site.css", "/site.js"] {
             let response = app.clone().oneshot(Request::get(path).body(Body::empty()).unwrap()).await.unwrap();
             assert_eq!(response.status(), StatusCode::OK, "{path}");
         }
