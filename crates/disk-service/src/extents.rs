@@ -4,6 +4,7 @@ use std::os::unix::fs::FileExt;
 use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 
+use amafu_blockstore::recovery::{ExtentState, ExtentVersions};
 use amafu_blockstore::{BLOCK_BYTES, EXTENT_BYTES, ExtentAddress};
 
 pub const DATA_START: u64 = 1024 * 1024;
@@ -48,11 +49,7 @@ struct Index {
     slots: u64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub struct FrozenCopy {
-    pub extent: ExtentAddress,
-    pub label: u64,
-}
+pub use amafu_blockstore::recovery::FrozenCopy;
 
 pub struct ExtentStore {
     file: File,
@@ -212,6 +209,53 @@ impl ExtentStore {
     #[must_use]
     pub fn label(&self, extent: ExtentAddress) -> Option<u64> {
         self.index().by_extent.get(&extent).map(|slot| slot.label)
+    }
+
+    #[must_use]
+    pub fn states(&self, keep: impl Fn(&ExtentAddress) -> bool) -> ExtentVersions {
+        let index = self.index();
+        let mut states: ExtentVersions = index
+            .by_extent
+            .iter()
+            .filter(|(extent, _)| keep(extent))
+            .map(|(extent, slot)| {
+                (*extent, ExtentState { version: slot.version, label: slot.label, frozen: BTreeSet::new() })
+            })
+            .collect();
+        for (extent, label) in index.frozen.keys().filter(|(extent, _)| keep(extent)) {
+            states.entry(*extent).or_default().frozen.insert(*label);
+        }
+        states
+    }
+
+    pub fn whole_frozen(&self, copy: FrozenCopy) -> Result<Option<(u64, Vec<u8>)>, ExtentError> {
+        let Some(slot) = self.index().frozen.get(&(copy.extent, copy.label)).cloned() else {
+            return Ok(None);
+        };
+        let version = slot.version;
+        Ok(Some((version, self.read_slot(Some(slot), 0, EXTENT_BYTES)?)))
+    }
+
+    pub fn put_frozen(&self, copy: FrozenCopy, version: u64, data: &[u8]) -> Result<(), ExtentError> {
+        if data.len() as u64 != EXTENT_BYTES {
+            return Err(ExtentError::Unaligned);
+        }
+        let existing = self.index().frozen.get(&(copy.extent, copy.label)).map(|slot| slot.number);
+        let number = match existing {
+            Some(number) => number,
+            None => self.index().free.pop_first().ok_or(ExtentError::Full)?,
+        };
+        self.file.write_all_at(data, slot_offset(number) + HEADER_BYTES)?;
+        let block_bytes = usize::try_from(BLOCK_BYTES).unwrap_or_default();
+        let checksums = data
+            .chunks(block_bytes)
+            .map(
+                |block| {
+                    if block.iter().all(|byte| *byte == 0) { NEVER_WRITTEN } else { block_checksum(block) }
+                },
+            )
+            .collect();
+        self.commit(copy.extent, Slot { number, version, label: copy.label, is_frozen: true, checksums })
     }
 
     #[must_use]

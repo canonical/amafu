@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::extent::ExtentAddress;
+use crate::recovery::FrozenCopy;
 use crate::rules::{Refusal, Stamp};
 
 pub const DISK_SERVICE_PORT: u16 = 7448;
@@ -82,6 +83,13 @@ pub struct WholeExtent {
     pub version: u64,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub label: u64,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub is_frozen: bool,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -104,6 +112,8 @@ pub struct DeleteExtents {
     pub extents: Vec<ExtentAddress>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tombstone: Option<Tombstone>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub frozen: Vec<FrozenCopy>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -126,6 +136,10 @@ pub struct ForgetVolume {
 pub struct InventoryEntry {
     pub extent: ExtentAddress,
     pub version: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub label: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub frozen: Vec<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -6,7 +6,7 @@ use amafu_blockstore::protocol::{
     Adopt, ClientDiscard, ClientRead, ClientWrite, DeleteExtents, FetchExtent, GroupInventory,
     InventoryEntry, Outcome, Ping, ReplicatedWrite, Tombstone, WholeExtent,
 };
-use amafu_blockstore::recovery::{ExtentVersions, differences};
+use amafu_blockstore::recovery::{ExtentState, ExtentVersions, FrozenCopy, differences};
 use amafu_blockstore::rules::{
     DiskView, Refusal, Stamp, check_client_request, check_member_request, check_replication,
 };
@@ -227,7 +227,23 @@ impl DiskService {
             return Ok(());
         };
         let label = self.extents.label(extent).unwrap_or_default();
-        let request = WholeExtent { stamp: stamp.clone(), sender: self.me, extent, version, label };
+        let request =
+            WholeExtent { stamp: stamp.clone(), sender: self.me, extent, version, label, is_frozen: false };
+        self.peers.put_whole(to, &request, Bytes::from(data)).await.map_err(unreachable_peer).and_then(done)
+    }
+
+    async fn send_frozen(&self, to: DiskId, stamp: &Stamp, copy: FrozenCopy) -> Answer<()> {
+        let Some((version, data)) = self.on_disk(move |extents| extents.whole_frozen(copy)).await? else {
+            return Ok(());
+        };
+        let request = WholeExtent {
+            stamp: stamp.clone(),
+            sender: self.me,
+            extent: copy.extent,
+            version,
+            label: copy.label,
+            is_frozen: true,
+        };
         self.peers.put_whole(to, &request, Bytes::from(data)).await.map_err(unreachable_peer).and_then(done)
     }
 
@@ -300,6 +316,7 @@ impl DiskService {
             sender: self.me,
             extents: vec![extent],
             tombstone: Some(Tombstone { version, generation }),
+            frozen: Vec::new(),
         };
         let is_reachable =
             |disk: &DiskId| placement.disks.get(disk).is_some_and(|placed| placed.is_reachable);
@@ -380,10 +397,17 @@ impl DiskService {
     pub async fn put_whole(&self, request: WholeExtent, data: Bytes) -> Answer<()> {
         self.checked(|view| check_replication(view, &request.stamp, request.sender)).await?;
         let _extent = self.extent_locks.lock(&request.extent).await;
-        if self.extents.version(request.extent).is_some_and(|have| have >= request.version) {
+        let (extent, version, label) = (request.extent, request.version, request.label);
+        if request.is_frozen {
+            let copy = FrozenCopy { extent, label };
+            return self.on_disk(move |extents| extents.put_frozen(copy, version, &data)).await;
+        }
+        let is_current = self.extents.version(extent).is_some_and(|have| {
+            have > version || (have == version && self.extents.label(extent) == Some(label))
+        });
+        if is_current {
             return Ok(());
         }
-        let (extent, version, label) = (request.extent, request.version, request.label);
         self.on_disk(move |extents| extents.put_whole_in(extent, version, label, &data)).await
     }
 
@@ -400,13 +424,18 @@ impl DiskService {
         Ok(self
             .group_versions(placement.groups.len(), request.stamp.group)
             .into_iter()
-            .map(|(extent, version)| InventoryEntry { extent, version })
+            .map(|(extent, state)| InventoryEntry {
+                extent,
+                version: state.version,
+                label: state.label,
+                frozen: state.frozen.into_iter().collect(),
+            })
             .collect())
     }
 
     fn group_versions(&self, groups: usize, group: u32) -> ExtentVersions {
         let groups = u32::try_from(groups).unwrap_or(u32::MAX);
-        self.extents.inventory(|extent| extent.group(groups) == group).into_iter().collect()
+        self.extents.states(|extent| extent.group(groups) == group)
     }
 
     pub async fn delete(&self, request: DeleteExtents) -> Answer<()> {
@@ -419,6 +448,10 @@ impl DiskService {
                 }
                 None => self.on_disk(move |extents| extents.delete(extent)).await?,
             }
+        }
+        for copy in request.frozen {
+            let _extent = self.extent_locks.lock(&copy.extent).await;
+            self.on_disk(move |extents| extents.forget_frozen(copy)).await?;
         }
         Ok(())
     }
@@ -532,7 +565,17 @@ impl DiskService {
     async fn member_versions(&self, stamp: &Stamp, member: DiskId) -> Answer<ExtentVersions> {
         let request = GroupInventory { stamp: stamp.clone(), sender: self.me };
         let entries = self.peers.inventory(member, &request).await.map_err(unreachable_peer)?;
-        Ok(entries.into_iter().map(|entry| (entry.extent, entry.version)).collect())
+        Ok(entries
+            .into_iter()
+            .map(|entry| {
+                let state = ExtentState {
+                    version: entry.version,
+                    label: entry.label,
+                    frozen: entry.frozen.into_iter().collect(),
+                };
+                (entry.extent, state)
+            })
+            .collect())
     }
 
     async fn is_caught_up(
@@ -561,9 +604,19 @@ impl DiskService {
             let _extent = self.extent_locks.lock(&extent).await;
             self.send_whole(promotion.disk, &stamp, extent).await?;
         }
-        if !missing.to_delete.is_empty() {
-            let request =
-                DeleteExtents { stamp, sender: self.me, extents: missing.to_delete, tombstone: None };
+        for copy in missing.frozen_to_copy {
+            self.recovery.wait_for(EXTENT_BYTES).await;
+            let _extent = self.extent_locks.lock(&copy.extent).await;
+            self.send_frozen(promotion.disk, &stamp, copy).await?;
+        }
+        if !missing.to_delete.is_empty() || !missing.frozen_to_delete.is_empty() {
+            let request = DeleteExtents {
+                stamp,
+                sender: self.me,
+                extents: missing.to_delete,
+                tombstone: None,
+                frozen: missing.frozen_to_delete,
+            };
             self.peers.delete(promotion.disk, &request).await.map_err(unreachable_peer).and_then(done)?;
         }
         Ok(false)

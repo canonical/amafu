@@ -404,6 +404,33 @@ mod protocol {
     }
 
     #[tokio::test]
+    async fn a_returning_copy_also_receives_what_snapshots_froze_while_it_was_away() {
+        let cluster = Cluster::of_three().await;
+        let (_, _, primary) = cluster.primary_of(extent(6));
+        let lagging = [disk(1), disk(2), disk(3)].into_iter().find(|disk| *disk != primary).unwrap();
+        cluster.write_in(extent(6), 1, 0).await.unwrap();
+        cluster.take_down(lagging);
+        cluster.reconcile().await;
+        cluster.write_in(extent(6), 2, 1).await.unwrap();
+        cluster.write_in(extent(6), 3, 2).await.unwrap();
+        cluster.bring_back(lagging);
+        cluster.reconcile().await;
+        for _ in 0..3 {
+            for member in [disk(1), disk(2), disk(3)] {
+                cluster.service(member).look_after_groups().await;
+            }
+        }
+        let placement = cluster.placement.get();
+        assert_eq!(placement.group(extent(6).group(GROUPS)).unwrap().active_members().count(), 3);
+        let index = usize::try_from(lagging.0.as_u128() - 1).unwrap();
+        let store = ExtentStore::open(cluster.disks[index].path()).unwrap();
+        assert_eq!(store.read_as_of(extent(6), 1, 0, BLOCK_BYTES).unwrap(), vec![1; 4096]);
+        assert_eq!(store.read_as_of(extent(6), 2, 0, BLOCK_BYTES).unwrap(), vec![2; 4096]);
+        assert_eq!(store.read(extent(6), 0, BLOCK_BYTES).unwrap(), vec![3; 4096]);
+        assert_eq!(store.label(extent(6)), Some(2));
+    }
+
+    #[tokio::test]
     async fn a_copy_the_placement_calls_unreachable_stays_recovering() {
         let cluster = Cluster::of_three().await;
         let (_, _, primary) = cluster.primary_of(extent(3));
