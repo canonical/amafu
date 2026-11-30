@@ -2,7 +2,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use amafu_blockstore::ExtentAddress;
 use amafu_blockstore::protocol::{
     Adopt, ClientRead, ClientWrite, DeleteExtents, FetchExtent, GroupInventory, InventoryEntry, Outcome,
     Ping, ReplicatedWrite, WholeExtent,
@@ -12,6 +11,7 @@ use amafu_blockstore::rules::{
     DiskView, Refusal, Stamp, check_client_request, check_member_request, check_replication,
 };
 use amafu_blockstore::versions::{Replicated, next_version, on_replicated_write};
+use amafu_blockstore::{EXTENT_BYTES, ExtentAddress};
 use amafu_domain::NodeName;
 use amafu_domain::kinds::block_device::{DiskId, DiskIo};
 use amafu_domain::kinds::storage_placement::{MemberRole, StoragePlacementSpecification};
@@ -22,6 +22,7 @@ use uuid::Uuid;
 use crate::extents::{ExtentError, ExtentStore};
 use crate::locks::{Gates, KeyedLocks};
 use crate::placement::{FetchedExtent, PeerError, Peers, PlacementCache, Promotion};
+use crate::throttle::{RECOVERY_BYTES_PER_SECOND, RecoveryBudget};
 
 pub type Answer<T> = Result<T, Refusal>;
 
@@ -61,6 +62,7 @@ pub struct DiskService {
     unreachable_peers: Mutex<BTreeSet<DiskId>>,
     missed_pings: Mutex<BTreeMap<DiskId, u32>>,
     io: Mutex<IoRecord>,
+    recovery: RecoveryBudget,
 }
 
 #[derive(Default)]
@@ -109,6 +111,7 @@ impl DiskService {
             unreachable_peers: Mutex::default(),
             missed_pings: Mutex::default(),
             io: Mutex::default(),
+            recovery: RecoveryBudget::new(RECOVERY_BYTES_PER_SECOND, Instant::now()),
         }
     }
 
@@ -220,6 +223,7 @@ impl DiskService {
     }
 
     pub async fn client_write(&self, request: ClientWrite, data: Bytes) -> Answer<()> {
+        self.recovery.note_guest_io(Instant::now());
         let _gate = self.gates.pass(&request.stamp.group).await;
         let placement = self.as_primary(&request.stamp).await?;
         let group = placement
@@ -258,6 +262,7 @@ impl DiskService {
     }
 
     pub async fn client_read(&self, request: ClientRead) -> Answer<Bytes> {
+        self.recovery.note_guest_io(Instant::now());
         let placement = self.as_primary(&request.stamp).await?;
         let (extent, offset, length) = (request.extent, request.offset, request.length);
         match self.blocking(move |extents| extents.read(extent, offset, length)).await {
@@ -476,6 +481,7 @@ impl DiskService {
             return Ok(true);
         }
         for extent in missing.to_copy {
+            self.recovery.wait_for(EXTENT_BYTES).await;
             let _extent = self.extent_locks.lock(&extent).await;
             self.send_whole(promotion.disk, &stamp, extent).await?;
         }
