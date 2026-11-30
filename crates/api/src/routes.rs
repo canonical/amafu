@@ -103,6 +103,12 @@ fn credential_routes(router: Router<ApiState>) -> Router<ApiState> {
         .route("/v1/image-catalog", get(|State(state): State<ApiState>| crate::catalog::image_catalog(state)))
         .route("/v1/lxd-certificate", get(|State(state): State<ApiState>| crate::lxd::certificate(state)))
         .route(
+            "/v1/metrics",
+            get(|State(state): State<ApiState>, Extension(context): Context, target: Uri| {
+                crate::metrics::metrics(state, context, target)
+            }),
+        )
+        .route(
             "/v1/nodes/{name}/log",
             get(
                 |State(state): State<ApiState>,

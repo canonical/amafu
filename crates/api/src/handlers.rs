@@ -228,6 +228,10 @@ impl Operation {
         })
     }
 
+    pub(crate) fn text(&self, status: StatusCode, body: String, content_type: &'static str) -> ApiSuccess {
+        ApiSuccess { status, body: Body::from(body), content_type, audit: self.audit() }
+    }
+
     pub(crate) fn json_with_generation(
         &self,
         status: StatusCode,

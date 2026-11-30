@@ -9,6 +9,7 @@ mod https;
 pub mod identity;
 pub mod key_directory;
 pub mod lxd;
+mod metrics;
 pub mod node_client;
 pub mod node_identity;
 mod node_inspection;
