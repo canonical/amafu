@@ -101,9 +101,11 @@ tokio-vsock = "0.7.3"
 tokio-tungstenite = "0.28.0"
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12", "logging"] }
 tower = { version = "0.5.3", features = ["util"] }
+tower-http = { version = "0.6.6", features = ["fs"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["json", "env-filter"] }
 uuid = { version = "1.29.0", features = ["v4", "serde"] }
+pulldown-cmark = "0.13.0"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
