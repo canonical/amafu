@@ -54,6 +54,10 @@ pub enum StorageBackendCommand {
     },
     #[command(about = "Change how many copies a distributed backend keeps")]
     SetDurability { name: String, durability: Durability },
+    #[command(about = "Give a distributed backend another disk; data is spread onto it")]
+    AddDevice { name: String, device: ObjectName },
+    #[command(about = "Take a disk out of a distributed backend once its copies live elsewhere")]
+    RemoveDevice { name: String, device: ObjectName },
     #[command(flatten)]
     Common(CommonCommand),
 }
@@ -134,20 +138,41 @@ pub async fn run(
             create::<StorageBackend>(client, &name, &specification, format).await
         }
         StorageBackendCommand::SetDurability { name, durability: wanted } => {
-            let backend = client.get::<StorageBackend>(&name).await?;
-            let StorageProviderSpecification::Distributed { devices, placement_groups, .. } =
-                backend.specification.provider
-            else {
-                anyhow::bail!("{name} is not a distributed backend");
-            };
-            let provider =
-                StorageProviderSpecification::Distributed { devices, durability: wanted, placement_groups };
-            let specification = StorageBackendSpecification { provider };
-            let updated = client
-                .update::<StorageBackend>(&name, &specification, Some(backend.metadata.generation))
-                .await?;
+            let updated = change_distributed(client, &name, |_, durability| *durability = wanted).await?;
+            print_objects(&[updated], format)
+        }
+        StorageBackendCommand::AddDevice { name, device } => {
+            let updated = change_distributed(client, &name, |devices, _| {
+                if !devices.contains(&device) {
+                    devices.push(device.clone());
+                }
+            })
+            .await?;
+            print_objects(&[updated], format)
+        }
+        StorageBackendCommand::RemoveDevice { name, device } => {
+            let updated =
+                change_distributed(client, &name, |devices, _| devices.retain(|kept| *kept != device))
+                    .await?;
             print_objects(&[updated], format)
         }
         StorageBackendCommand::Common(command) => run_common::<StorageBackend>(client, command, format).await,
     }
+}
+
+async fn change_distributed(
+    client: &ApiClient,
+    name: &str,
+    change: impl FnOnce(&mut Vec<ObjectName>, &mut Durability),
+) -> anyhow::Result<Object<StorageBackend>> {
+    let backend = client.get::<StorageBackend>(name).await?;
+    let StorageProviderSpecification::Distributed { mut devices, mut durability, placement_groups } =
+        backend.specification.provider
+    else {
+        anyhow::bail!("{name} is not a distributed backend");
+    };
+    change(&mut devices, &mut durability);
+    let provider = StorageProviderSpecification::Distributed { devices, durability, placement_groups };
+    let specification = StorageBackendSpecification { provider };
+    Ok(client.update::<StorageBackend>(name, &specification, Some(backend.metadata.generation)).await?)
 }

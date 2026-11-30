@@ -178,6 +178,42 @@ mod distributed_admission {
     }
 
     #[tokio::test]
+    async fn a_disk_can_join_but_not_leave_when_too_few_failure_domains_would_remain() {
+        let (client, store) = api();
+        run_feature_level(&store, Feature::DistributedStorage.introduced_in()).await;
+        let disks = vec![
+            add_disk(&store, "node-1").await,
+            add_disk(&store, "node-2").await,
+            add_disk(&store, "node-3").await,
+        ];
+        let pool = ObjectName::new("pool").unwrap();
+        let created = client
+            .create::<StorageBackend>(&pool, &distributed(disks.clone(), Durability::default()))
+            .await
+            .unwrap();
+        let mut four = disks.clone();
+        four.push(add_disk(&store, "node-4").await);
+        let grown = client
+            .update::<StorageBackend>(
+                "pool",
+                &distributed(four, Durability::default()),
+                Some(created.metadata.generation),
+            )
+            .await
+            .unwrap();
+        let two = disks[..2].to_vec();
+        let refused = client
+            .update::<StorageBackend>(
+                "pool",
+                &distributed(two, Durability::default()),
+                Some(grown.metadata.generation),
+            )
+            .await
+            .unwrap_err();
+        assert!(refused.to_string().contains("3 failure domains"), "{refused}");
+    }
+
+    #[tokio::test]
     async fn people_cannot_write_placements_or_block_devices() {
         let (client, store) = api();
         run_feature_level(&store, Feature::DistributedStorage.introduced_in()).await;
