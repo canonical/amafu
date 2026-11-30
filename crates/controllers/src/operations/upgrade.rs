@@ -143,6 +143,7 @@ impl Step for SetClusterImage {
 pub struct Evacuate {
     pub node: NodeName,
     pub identifiers: Arc<dyn Identifiers>,
+    pub child_prefix: &'static str,
 }
 
 impl Evacuate {
@@ -161,7 +162,10 @@ impl Evacuate {
     }
 
     fn child_reference(&self, context: &OperationContext<'_>) -> Result<ObjectReference, ActionError> {
-        Ok(ObjectReference::of::<Operation>(None, child_name(context, "evacuate", self.node.as_str())?))
+        Ok(ObjectReference::of::<Operation>(
+            None,
+            child_name(context, self.child_prefix, self.node.as_str())?,
+        ))
     }
 }
 
@@ -259,6 +263,17 @@ impl Step for WriteInactiveSlot {
 
 pub struct RebootIntoSlot {
     pub node: NodeName,
+    pub identifiers: Arc<dyn Identifiers>,
+}
+
+impl RebootIntoSlot {
+    fn evacuation(&self) -> Evacuate {
+        Evacuate {
+            node: self.node.clone(),
+            identifiers: Arc::clone(&self.identifiers),
+            child_prefix: "evacuate-again",
+        }
+    }
 }
 
 #[async_trait::async_trait]
@@ -275,6 +290,11 @@ impl Step for RebootIntoSlot {
     }
 
     async fn run(&self, context: &OperationContext<'_>) -> Result<(), ActionError> {
+        let evacuation = self.evacuation();
+        if !evacuation.is_complete(context).await? {
+            tracing::warn!(node = %self.node, "VMs came back onto a node waiting to reboot; evacuating it again");
+            return evacuation.run(context).await;
+        }
         request_image(context.store, &self.node, planned_image(context)?, true).await
     }
 }

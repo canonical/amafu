@@ -72,13 +72,17 @@ impl StepRegistry for OperationSteps {
             StepSpecification::SetClusterImage => {
                 Box::new(SetClusterImage { identifiers: Arc::clone(&self.identifiers) })
             }
-            StepSpecification::Evacuate { node } => {
-                Box::new(Evacuate { node: node.clone(), identifiers: Arc::clone(&self.identifiers) })
-            }
+            StepSpecification::Evacuate { node } => Box::new(Evacuate {
+                node: node.clone(),
+                identifiers: Arc::clone(&self.identifiers),
+                child_prefix: "evacuate",
+            }),
             StepSpecification::WriteInactiveSlot { node } => {
                 Box::new(WriteInactiveSlot { node: node.clone() })
             }
-            StepSpecification::RebootIntoSlot { node } => Box::new(RebootIntoSlot { node: node.clone() }),
+            StepSpecification::RebootIntoSlot { node } => {
+                Box::new(RebootIntoSlot { node: node.clone(), identifiers: Arc::clone(&self.identifiers) })
+            }
             StepSpecification::AwaitHealthy { node } => Box::new(AwaitHealthy { node: node.clone() }),
             StepSpecification::Uncordon { node } => Box::new(Uncordon { node: node.clone() }),
             StepSpecification::Soak => Box::new(Soak),

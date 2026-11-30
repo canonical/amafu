@@ -527,7 +527,10 @@ mod deadlines {
 
     #[test]
     fn a_node_that_never_restarts_fails_the_reboot_step_after_the_deadline() {
-        let step = RebootIntoSlot { node: node() };
+        let step = RebootIntoSlot {
+            node: node(),
+            identifiers: std::sync::Arc::new(amafu_interfaces::RandomIdentifiers),
+        };
         assert_eq!(waited(&step, 60), Ok(false));
         let failure = waited(&step, 601).unwrap_err();
         assert!(!failure.is_retryable());
@@ -719,5 +722,98 @@ mod a_node_that_comes_back {
         assert_eq!(block_on(step.is_complete(&context)), Ok(true));
         let still_placed = block_on(get::<Vm>(&store, &vm, Consistency::Linearizable)).unwrap().unwrap();
         assert_eq!(still_placed.status.node, Some(node()));
+    }
+}
+
+#[cfg(test)]
+mod a_node_waiting_to_reboot {
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    use amafu_controllers::operations::upgrade::RebootIntoSlot;
+    use amafu_domain::kinds::node::{Node, NodeSpecification};
+    use amafu_domain::kinds::operation::{Operation, OperationSpecification};
+    use amafu_domain::kinds::vm::{Vm, VmPhase, VmSpecification, VmStatus};
+    use amafu_domain::{
+        Change, NodeName, Object, ObjectId, ObjectName, ObjectReference, ProjectName, Resource,
+    };
+    use amafu_interfaces::objects::{apply, get, list};
+    use amafu_interfaces::{Consistency, Fence, RandomIdentifiers};
+    use amafu_reconciler::{OperationContext, Step};
+    use amafu_simulated_world::VirtualClock;
+    use amafu_simulated_world::fakes::store::MemoryStore;
+    use futures::executor::block_on;
+    use time::OffsetDateTime;
+
+    fn node() -> NodeName {
+        NodeName::new("node-1").unwrap()
+    }
+
+    fn create<R: Resource>(
+        store: &MemoryStore,
+        project: Option<ProjectName>,
+        name: &str,
+        specification: R::Specification,
+    ) {
+        let name = ObjectName::new(name).unwrap();
+        block_on(apply::<R>(
+            store,
+            &ObjectReference::of::<R>(project.clone(), name.clone()),
+            Change::Create {
+                id: ObjectId::from_uuid(uuid::Uuid::new_v4()),
+                name,
+                project,
+                labels: BTreeMap::new(),
+                specification,
+            },
+        ))
+        .unwrap();
+    }
+
+    #[test]
+    fn evacuates_vms_that_came_back_before_asking_it_to_reboot() {
+        let store = MemoryStore::new();
+        create::<Node>(
+            &store,
+            None,
+            "node-1",
+            NodeSpecification { is_cordoned: true, ..NodeSpecification::default() },
+        );
+        let project = ProjectName::new("project-a").unwrap();
+        create::<Vm>(&store, Some(project.clone()), "web", VmSpecification::small());
+        let vm = ObjectReference::of::<Vm>(Some(project), ObjectName::new("web").unwrap());
+        let running = VmStatus { node: Some(node()), phase: VmPhase::Running, ..VmStatus::default() };
+        block_on(apply::<Vm>(&store, &vm, Change::UpdateStatus { observed_generation: 1, status: running }))
+            .unwrap();
+        create::<Operation>(
+            &store,
+            None,
+            "evacuate-node-1",
+            OperationSpecification::evacuation(node(), Vec::new()),
+        );
+        let reference = ObjectReference::of::<Operation>(None, ObjectName::new("evacuate-node-1").unwrap());
+        let operation: Object<Operation> =
+            block_on(get::<Operation>(&store, &reference, Consistency::Linearizable)).unwrap().unwrap();
+        let clock = VirtualClock::starting_at(OffsetDateTime::UNIX_EPOCH);
+        let fence = Fence { name: String::from("operations"), token: 1 };
+        let context = OperationContext { operation: &operation, store: &store, clock: &clock, fence: &fence };
+        let step = RebootIntoSlot { node: node(), identifiers: Arc::new(RandomIdentifiers) };
+        block_on(step.run(&context)).unwrap();
+        let operations = block_on(list::<Operation>(&store, None, Consistency::Linearizable)).unwrap();
+        assert!(
+            operations.iter().any(|operation| operation
+                .metadata
+                .name
+                .as_str()
+                .starts_with("evacuate-again-node-1"))
+        );
+        let node = block_on(get::<Node>(
+            &store,
+            &ObjectReference::of::<Node>(None, ObjectName::new("node-1").unwrap()),
+            Consistency::Linearizable,
+        ))
+        .unwrap()
+        .unwrap();
+        assert_eq!(node.specification.image, None);
     }
 }
