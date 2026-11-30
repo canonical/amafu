@@ -1,15 +1,24 @@
 use std::path::Path;
+use std::sync::Arc;
 
 use amafu_domain::kinds::block_device::DiskId;
 use amafu_domain::{ObjectId, ObjectName};
-use amafu_interfaces::{ActionError, DiskAvailability, LocalDisks, ProbedDisk};
+use amafu_interfaces::{ActionError, DiskAvailability, ExternalTool, LocalDisks, ProbedDisk};
 
 use crate::label::{self, DiskLabel};
 use crate::probe::{Availability, SystemPaths, probe};
+use crate::smart::SmartReader;
 
-#[derive(Default)]
 pub struct SystemDisks {
     paths: SystemPaths,
+    smart: Arc<SmartReader>,
+}
+
+impl SystemDisks {
+    #[must_use]
+    pub fn new(smartctl: Option<ExternalTool>) -> Self {
+        Self { paths: SystemPaths::default(), smart: Arc::new(SmartReader::new(smartctl)) }
+    }
 }
 
 fn availability_of(found: Availability) -> DiskAvailability {
@@ -31,20 +40,26 @@ fn failure(error: impl std::fmt::Display) -> ActionError {
 #[async_trait::async_trait]
 impl LocalDisks for SystemDisks {
     async fn probe(&self) -> Result<Vec<ProbedDisk>, ActionError> {
-        let paths = self.paths.clone();
-        let found =
-            tokio::task::spawn_blocking(move || probe(&paths)).await.map_err(failure)?.map_err(failure)?;
-        Ok(found
-            .into_iter()
-            .map(|device| ProbedDisk {
-                stable_path: device.stable_path,
-                size_bytes: device.size_bytes,
-                model: device.model,
-                serial: device.serial,
-                is_rotational: device.is_rotational,
-                availability: availability_of(device.availability),
+        let (paths, smart) = (self.paths.clone(), Arc::clone(&self.smart));
+        tokio::task::spawn_blocking(move || {
+            probe(&paths).map(|found| {
+                found
+                    .into_iter()
+                    .map(|device| ProbedDisk {
+                        health: smart.health(&device.stable_path),
+                        stable_path: device.stable_path,
+                        size_bytes: device.size_bytes,
+                        model: device.model,
+                        serial: device.serial,
+                        is_rotational: device.is_rotational,
+                        availability: availability_of(device.availability),
+                    })
+                    .collect::<Vec<_>>()
             })
-            .collect())
+        })
+        .await
+        .map_err(failure)?
+        .map_err(failure)
     }
 
     async fn claim(

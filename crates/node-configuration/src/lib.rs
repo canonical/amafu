@@ -142,6 +142,7 @@ pub struct ComputeSection {
     pub container_initramfs: PathBuf,
     pub nft: PathBuf,
     pub mkfs_erofs: PathBuf,
+    pub smartctl: PathBuf,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_libraries: Option<PathBuf>,
     pub resolvers: Vec<Ipv4Addr>,
@@ -161,6 +162,11 @@ impl ComputeSection {
     pub fn mkfs_erofs_tool(&self) -> ExternalTool {
         self.tool(&self.mkfs_erofs)
     }
+
+    #[must_use]
+    pub fn smartctl_tool(&self) -> Option<ExternalTool> {
+        self.smartctl.exists().then(|| self.tool(&self.smartctl))
+    }
 }
 
 impl Default for ComputeSection {
@@ -171,6 +177,7 @@ impl Default for ComputeSection {
             container_initramfs: PathBuf::from("/run/amafu/boot/amafu/container-initramfs"),
             nft: PathBuf::from("/run/amafu/boot/amafu/tools/nft"),
             mkfs_erofs: PathBuf::from("/run/amafu/boot/amafu/tools/mkfs.erofs"),
+            smartctl: PathBuf::from("/run/amafu/boot/amafu/tools/smartctl"),
             tool_libraries: Some(PathBuf::from("/run/amafu/boot/amafu/tools/lib")),
             resolvers: Vec::new(),
         }

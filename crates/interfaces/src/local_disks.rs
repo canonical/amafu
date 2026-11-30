@@ -1,4 +1,4 @@
-use amafu_domain::kinds::block_device::DiskId;
+use amafu_domain::kinds::block_device::{DiskHealth, DiskId};
 use amafu_domain::{ObjectId, ObjectName};
 
 use crate::error::ActionError;
@@ -18,6 +18,7 @@ pub struct ProbedDisk {
     pub serial: String,
     pub is_rotational: bool,
     pub availability: DiskAvailability,
+    pub health: Option<DiskHealth>,
 }
 
 #[async_trait::async_trait]

@@ -3,7 +3,8 @@ use std::sync::Arc;
 
 use amafu_domain::features::Feature;
 use amafu_domain::kinds::block_device::{
-    BlockDevice, BlockDeviceSpecification, BlockDeviceStatus, DeviceState, DiskId, block_device_name,
+    BlockDevice, BlockDeviceSpecification, BlockDeviceStatus, DeviceState, DiskHealth, DiskId,
+    block_device_name,
 };
 use amafu_domain::kinds::cluster_version::{ClusterVersion, cluster_version_name};
 use amafu_domain::kinds::storage_backend::{StorageBackend, StorageProviderSpecification};
@@ -77,12 +78,17 @@ fn wanted(observation: &BlockDeviceObservation, name: &ObjectName, disk: &Probed
     }
 }
 
-fn report_if_changed(device: &Object<BlockDevice>, state: DeviceState, actions: &mut Vec<BlockDeviceAction>) {
-    if device.status.state != state {
+fn report_if_changed(
+    device: &Object<BlockDevice>,
+    state: DeviceState,
+    health: Option<DiskHealth>,
+    actions: &mut Vec<BlockDeviceAction>,
+) {
+    if device.status.state != state || device.status.health != health {
         actions.push(BlockDeviceAction::Report {
             name: device.metadata.name.clone(),
             observed_generation: device.metadata.generation,
-            status: BlockDeviceStatus { state, ..device.status.clone() },
+            status: BlockDeviceStatus { state, health, ..device.status.clone() },
         });
     }
 }
@@ -107,7 +113,7 @@ pub fn plan_block_devices(observation: &BlockDeviceObservation) -> Vec<BlockDevi
             });
         }
         match wanted(observation, &name, disk) {
-            Wanted::State(state) => report_if_changed(device, state, &mut actions),
+            Wanted::State(state) => report_if_changed(device, state, disk.health, &mut actions),
             Wanted::Claim(owner) => {
                 actions.push(BlockDeviceAction::Claim { name, path: disk.stable_path.clone(), owner });
             }
@@ -119,7 +125,7 @@ pub fn plan_block_devices(observation: &BlockDeviceObservation) -> Vec<BlockDevi
     for device in observation.devices.iter().filter(|device| !seen.contains(&device.metadata.name)) {
         if device.status.claimed_disk().is_some() {
             let state = DeviceState::Failed { reason: String::from("the device is no longer attached") };
-            report_if_changed(device, state, &mut actions);
+            report_if_changed(device, state, device.status.health, &mut actions);
         } else if !matches!(device.status.state, DeviceState::Failed { .. }) {
             actions.push(BlockDeviceAction::Remove { name: device.metadata.name.clone() });
         }
@@ -295,6 +301,7 @@ mod tests {
             serial: String::new(),
             is_rotational: false,
             availability,
+            health: None,
         }
     }
 

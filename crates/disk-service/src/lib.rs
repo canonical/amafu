@@ -13,5 +13,6 @@ pub mod probe;
 pub mod provider;
 pub mod role;
 pub mod server;
+pub mod smart;
 pub mod throttle;
 pub mod transport;

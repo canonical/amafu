@@ -111,7 +111,7 @@ pub fn serve_local_disks(
     storage: &NodeDistributedStorage,
 ) -> anyhow::Result<()> {
     let node = configuration.node.name.clone();
-    let disks: Arc<dyn LocalDisks> = Arc::new(SystemDisks::default());
+    let disks: Arc<dyn LocalDisks> = Arc::new(SystemDisks::new(configuration.compute.smartctl_tool()));
     let inventory = Arc::new(BlockDeviceController::new(node.clone(), Arc::clone(&services.store), disks));
     controller_role(roles, "block-devices", inventory, services, ReconcilerSettings::default());
     let registry = Arc::new(DiskRegistry::default());

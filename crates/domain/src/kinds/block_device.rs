@@ -94,6 +94,23 @@ pub struct BlockDeviceStatus {
     pub unreachable_peers: BTreeSet<DiskId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub io: Option<DiskIo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub health: Option<DiskHealth>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct DiskHealth {
+    pub passed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temperature_celsius: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub power_on_hours: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reallocated_sectors: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_errors: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub percentage_used: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -108,6 +125,11 @@ fn is_zero(value: &u64) -> bool {
 }
 
 impl BlockDeviceStatus {
+    #[must_use]
+    pub fn is_failing(&self) -> bool {
+        self.health.is_some_and(|health| !health.passed)
+    }
+
     #[must_use]
     pub fn claimed_disk(&self) -> Option<DiskId> {
         match &self.state {

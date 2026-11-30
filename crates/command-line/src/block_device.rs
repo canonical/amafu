@@ -24,7 +24,7 @@ fn state(device: &Object<BlockDevice>) -> String {
 }
 
 impl Tabulated for BlockDevice {
-    const HEADINGS: &'static [&'static str] = &["NAME", "NODE", "SIZE", "MODEL", "STATE"];
+    const HEADINGS: &'static [&'static str] = &["NAME", "NODE", "SIZE", "MODEL", "HEALTH", "STATE"];
 
     fn row(device: &Object<Self>) -> Vec<String> {
         vec![
@@ -32,9 +32,26 @@ impl Tabulated for BlockDevice {
             device.specification.node.to_string(),
             format!("{} GiB", device.specification.size_bytes >> 30),
             device.specification.model.clone(),
+            health(device),
             state(device),
         ]
     }
+}
+
+fn health(device: &Object<BlockDevice>) -> String {
+    let Some(health) = device.status.health else {
+        return String::from("-");
+    };
+    let verdict = if health.passed { "ok" } else { "failing" };
+    let details: Vec<String> = [
+        health.reallocated_sectors.filter(|count| *count > 0).map(|count| format!("{count} reallocated")),
+        health.media_errors.filter(|count| *count > 0).map(|count| format!("{count} media errors")),
+        health.percentage_used.map(|used| format!("{used}% worn")),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    if details.is_empty() { verdict.to_owned() } else { format!("{verdict} ({})", details.join(", ")) }
 }
 
 pub async fn run(

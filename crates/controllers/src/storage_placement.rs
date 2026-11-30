@@ -54,7 +54,22 @@ struct DiskState {
     placed: PlacedDisk,
     is_reachable: bool,
     is_wanted: bool,
+    is_failing: bool,
     candidate: Candidate,
+}
+
+fn move_off_failing_disks(states: &mut BTreeMap<DiskId, DiskState>, pieces: usize) {
+    let healthy: Vec<Candidate> = states
+        .values()
+        .filter(|state| state.is_wanted && !state.is_failing)
+        .map(|state| state.candidate.clone())
+        .collect();
+    if failure_domains(&healthy) < pieces {
+        return;
+    }
+    for state in states.values_mut().filter(|state| state.is_failing) {
+        state.is_wanted = false;
+    }
 }
 
 fn age(now: OffsetDateTime, then: Option<OffsetDateTime>) -> Duration {
@@ -144,6 +159,7 @@ fn disk_states(
                 placed,
                 is_reachable,
                 is_wanted,
+                is_failing: device.status.is_failing(),
                 candidate: Candidate { disk: *disk, failure_domain, weight },
             },
         );
@@ -251,7 +267,8 @@ pub fn plan_placement(observation: &PlacementObservation) -> Vec<PlacementAction
     let Some((listed, durability)) = distributed_settings(backend) else {
         return Vec::new();
     };
-    let states = disk_states(observation, backend, listed);
+    let mut states = disk_states(observation, backend, listed);
+    move_off_failing_disks(&mut states, durability.pieces());
     let groups = match &backend.specification.provider {
         StorageProviderSpecification::Distributed { placement_groups, .. } => *placement_groups,
         _ => 0,
@@ -404,7 +421,7 @@ impl Controller for StoragePlacementController {
 #[cfg(test)]
 mod tests {
     use amafu_domain::NodeName;
-    use amafu_domain::kinds::block_device::{BlockDeviceSpecification, BlockDeviceStatus};
+    use amafu_domain::kinds::block_device::{BlockDeviceSpecification, BlockDeviceStatus, DiskHealth};
     use amafu_domain::kinds::node::{NodeSpecification, NodeStatus};
     use amafu_domain::kinds::storage_backend::{
         MOST_PLACEMENT_GROUPS, MOST_UNSHARDED_PLACEMENT_GROUPS, StorageBackendSpecification,
@@ -456,6 +473,7 @@ mod tests {
                 used_extent_slots: 0,
                 unreachable_peers: BTreeSet::new(),
                 io: None,
+                health: None,
             },
         }
     }
@@ -500,6 +518,48 @@ mod tests {
 
     fn fresh() -> Duration {
         Duration::from_secs(1)
+    }
+
+    fn failing(mut device: Object<BlockDevice>) -> Object<BlockDevice> {
+        device.status.health = Some(DiskHealth { passed: false, ..DiskHealth::default() });
+        device
+    }
+
+    #[test]
+    fn copies_leave_a_failing_disk_only_when_another_failure_domain_can_take_them() {
+        let three = || vec![device(1, fresh()), device(2, fresh()), device(3, fresh())];
+        let placement = created(&observation(three(), None));
+        let failing_disk = DiskId(uuid::Uuid::from_u128(3));
+        let mut without_spare = three();
+        without_spare[2] = failing(device(3, fresh()));
+        let observed = observation(without_spare, Some(placement.clone()));
+        assert!(
+            !plan_placement(&observed).iter().any(|action| matches!(action, PlacementAction::Update { .. }))
+        );
+        let mut with_spare = three();
+        with_spare[2] = failing(device(3, fresh()));
+        with_spare.push(device(4, fresh()));
+        let observed = PlacementObservation {
+            backend: Some(backend(&["disk-1", "disk-2", "disk-3", "disk-4"])),
+            nodes: (1..=4).map(node).collect(),
+            ..observation(with_spare, Some(placement))
+        };
+        let Some(PlacementAction::Update { specification, .. }) = plan_placement(&observed)
+            .into_iter()
+            .find(|action| matches!(action, PlacementAction::Update { .. }))
+        else {
+            panic!("the copies on the failing disk must start moving");
+        };
+        let replacement = DiskId(uuid::Uuid::from_u128(4));
+        let moving = specification
+            .groups
+            .iter()
+            .filter(|group| {
+                group.role_of(failing_disk) == Some(MemberRole::Active)
+                    && group.role_of(replacement) == Some(MemberRole::Recovering)
+            })
+            .count();
+        assert!(moving > 0);
     }
 
     #[test]

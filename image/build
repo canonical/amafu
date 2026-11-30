@@ -8,7 +8,7 @@ readonly kernel_release="${kernel_version}-generic"
 readonly variant="${1:-}"
 readonly firmware_release="ch-97eeb7b09"
 readonly firmware_sha256="dc2fc8f0e43b96712d9fccc52a3a590769606412b3e1bc911d217addd3bef624"
-readonly node_tools=(/usr/sbin/nft /usr/bin/mkfs.erofs)
+readonly node_tools=(/usr/sbin/nft /usr/bin/mkfs.erofs /usr/sbin/smartctl)
 readonly early_boot_tools=(/usr/sbin/fsck.fat)
 readonly guest_kernel_version="6.18.60"
 readonly guest_kernel_sha256="3c2f44ef6acc021a7ad444d9a2e6ec1ef488ff09368793d0004a6080f69d621e"
@@ -44,7 +44,7 @@ build_binaries() {
 check_node_tools() {
     for tool in "${node_tools[@]}" "${early_boot_tools[@]}"; do
         if [[ ! -x "${tool}" ]]; then
-            echo "${tool} is missing; install nftables, erofs-utils and dosfstools" >&2
+            echo "${tool} is missing; install nftables, erofs-utils, smartmontools and dosfstools" >&2
             exit 1
         fi
     done
