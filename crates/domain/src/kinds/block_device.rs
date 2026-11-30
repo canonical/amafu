@@ -38,6 +38,58 @@ pub struct BlockDeviceSpecification {
     pub serial: String,
     #[serde(default)]
     pub is_rotational: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub erase: bool,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DeviceClass {
+    Nvme,
+    Ssd,
+    Hdd,
+}
+
+impl std::fmt::Display for DeviceClass {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Nvme => "nvme",
+            Self::Ssd => "ssd",
+            Self::Hdd => "hdd",
+        })
+    }
+}
+
+impl std::str::FromStr for DeviceClass {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        match text {
+            "nvme" => Ok(Self::Nvme),
+            "ssd" => Ok(Self::Ssd),
+            "hdd" => Ok(Self::Hdd),
+            other => Err(format!("{other} is not a device class; use nvme, ssd or hdd")),
+        }
+    }
+}
+
+impl BlockDeviceSpecification {
+    #[must_use]
+    pub fn class(&self) -> DeviceClass {
+        let name = self.path.rsplit('/').next().unwrap_or_default();
+        if name.starts_with("nvme-") {
+            DeviceClass::Nvme
+        } else if self.is_rotational {
+            DeviceClass::Hdd
+        } else {
+            DeviceClass::Ssd
+        }
+    }
 }
 
 impl Validate for BlockDeviceSpecification {
@@ -96,6 +148,8 @@ pub struct BlockDeviceStatus {
     pub io: Option<DiskIo>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub health: Option<DiskHealth>,
+    #[serde(default, with = "time::serde::rfc3339::option", skip_serializing_if = "Option::is_none")]
+    pub erased_at: Option<OffsetDateTime>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -182,6 +236,24 @@ fn hex_prefix(digest: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_disk_is_nvme_by_its_name_hdd_when_it_spins_and_ssd_otherwise() {
+        let disk = |path: &str, is_rotational| BlockDeviceSpecification {
+            node: NodeName::new("node-1").unwrap(),
+            path: path.to_owned(),
+            size_bytes: 1 << 30,
+            model: String::new(),
+            serial: String::new(),
+            is_rotational,
+            erase: false,
+        };
+        assert_eq!(disk("/dev/disk/by-id/nvme-Samsung_990_S1", false).class(), DeviceClass::Nvme);
+        assert_eq!(disk("/dev/disk/by-id/ata-WDC_WD40_X", true).class(), DeviceClass::Hdd);
+        assert_eq!(disk("/dev/disk/by-id/scsi-QEMU_HARDDISK_lxd", false).class(), DeviceClass::Ssd);
+        assert_eq!("hdd".parse::<DeviceClass>(), Ok(DeviceClass::Hdd));
+        assert!("tape".parse::<DeviceClass>().is_err());
+    }
 
     #[test]
     fn a_device_is_named_after_its_node_and_its_stable_path() {

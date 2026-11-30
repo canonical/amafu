@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::digest::Sha256Digest;
 use crate::durability::Durability;
+use crate::kinds::block_device::DeviceClass;
 use crate::name::ObjectName;
 use crate::resource::{Resource, Scope};
 use crate::validation::{Validate, ValidationError};
@@ -59,6 +60,8 @@ pub enum StorageProviderSpecification {
         durability: Durability,
         #[serde(default = "default_placement_groups")]
         placement_groups: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        device_class: Option<DeviceClass>,
     },
 }
 
@@ -324,7 +327,7 @@ impl Validate for StorageBackendSpecification {
                 );
             }
             StorageProviderSpecification::Plugin(plugin) => plugin.check(&mut error),
-            StorageProviderSpecification::Distributed { devices, durability, placement_groups } => {
+            StorageProviderSpecification::Distributed { devices, durability, placement_groups, .. } => {
                 check_distributed(devices, *durability, *placement_groups, &mut error);
             }
         }
@@ -385,6 +388,16 @@ impl StorageBackendStatus {
     #[must_use]
     pub fn is_ready(&self) -> bool {
         self.phase == StorageBackendPhase::Ready
+    }
+}
+
+impl StorageProviderSpecification {
+    #[must_use]
+    pub fn device_class(&self) -> Option<DeviceClass> {
+        match self {
+            Self::Distributed { device_class, .. } => *device_class,
+            _ => None,
+        }
     }
 }
 

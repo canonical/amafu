@@ -1,5 +1,6 @@
 use amafu_api::ApiClient;
 use amafu_domain::durability::Durability;
+use amafu_domain::kinds::block_device::DeviceClass;
 use amafu_domain::kinds::storage_backend::{
     DEFAULT_PLACEMENT_GROUPS, StorageBackend, StorageBackendSpecification, StorageProviderSpecification,
 };
@@ -40,6 +41,8 @@ pub struct DistributedChoice {
     devices: Vec<ObjectName>,
     #[arg(long, value_name = "POLICY", requires = "distributed", help = "copies=3 by default")]
     durability: Option<Durability>,
+    #[arg(long, value_name = "CLASS", requires = "distributed", help = "Take only nvme, ssd or hdd disks")]
+    device_class: Option<DeviceClass>,
 }
 
 #[derive(Subcommand)]
@@ -113,6 +116,7 @@ fn provider(
             devices: distributed.devices,
             durability: distributed.durability.unwrap_or_default(),
             placement_groups: DEFAULT_PLACEMENT_GROUPS,
+            device_class: distributed.device_class,
         });
     }
     if let Some(path) = choice.provider_file {
@@ -168,13 +172,18 @@ async fn change_distributed(
     change: impl FnOnce(&mut Vec<ObjectName>, &mut Durability),
 ) -> anyhow::Result<Object<StorageBackend>> {
     let backend = client.get::<StorageBackend>(name).await?;
-    let StorageProviderSpecification::Distributed { mut devices, mut durability, placement_groups } =
-        backend.specification.provider
+    let StorageProviderSpecification::Distributed {
+        mut devices,
+        mut durability,
+        placement_groups,
+        device_class,
+    } = backend.specification.provider
     else {
         anyhow::bail!("{name} is not a distributed backend");
     };
     change(&mut devices, &mut durability);
-    let provider = StorageProviderSpecification::Distributed { devices, durability, placement_groups };
+    let provider =
+        StorageProviderSpecification::Distributed { devices, durability, placement_groups, device_class };
     let specification = StorageBackendSpecification { provider };
     Ok(client.update::<StorageBackend>(name, &specification, Some(backend.metadata.generation)).await?)
 }

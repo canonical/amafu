@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use amafu_domain::durability::Durability;
 use amafu_domain::features::Feature;
-use amafu_domain::kinds::block_device::{BlockDevice, DeviceState};
+use amafu_domain::kinds::block_device::{BlockDevice, BlockDeviceSpecification, DeviceClass, DeviceState};
 use amafu_domain::kinds::node::Node;
 use amafu_domain::kinds::storage_backend::{
     MOST_UNSHARDED_PLACEMENT_GROUPS, StorageBackend, StorageBackendSpecification,
@@ -17,10 +17,37 @@ use serde_json::Value;
 
 use crate::store_admission::Refusal;
 
-pub fn refuse_cluster_managed(reference: &ObjectReference) -> Result<(), Refusal> {
+pub async fn refuse_cluster_managed(
+    store: &dyn Store,
+    reference: &ObjectReference,
+    specification: &Value,
+) -> Result<(), Refusal> {
     let kind = reference.kind.as_str();
-    if kind == StoragePlacement::KIND || kind == StoragePlacementShard::KIND || kind == BlockDevice::KIND {
-        return Err(Refusal::Owned(format!("{kind} objects are managed by the cluster, not by people")));
+    let owned = || Refusal::Owned(format!("{kind} objects are managed by the cluster, not by people"));
+    if kind == StoragePlacement::KIND || kind == StoragePlacementShard::KIND {
+        return Err(owned());
+    }
+    if kind != BlockDevice::KIND {
+        return Ok(());
+    }
+    let Some(current) = get::<BlockDevice>(store, reference, Consistency::Linearizable).await? else {
+        return Err(owned());
+    };
+    let Ok(wanted) = serde_json::from_value::<BlockDeviceSpecification>(specification.clone()) else {
+        return Err(owned());
+    };
+    let asks_for_erase =
+        wanted.erase && wanted == BlockDeviceSpecification { erase: true, ..current.specification };
+    if !asks_for_erase {
+        return Err(Refusal::Owned(String::from(
+            "block devices are managed by the cluster; people may only ask for one to be erased",
+        )));
+    }
+    if current.status.state != DeviceState::Available {
+        return Err(Refusal::Unready(format!(
+            "{} cannot be erased while it is {:?}; remove it from its backend first",
+            reference.name, current.status.state
+        )));
     }
     Ok(())
 }
@@ -78,6 +105,34 @@ pub fn check_placement_groups(
     }
 }
 
+pub async fn check_volume_encryption(
+    store: &dyn Store,
+    reference: &ObjectReference,
+    specification: &Value,
+) -> Result<(), Refusal> {
+    if reference.kind != Volume::KIND {
+        return Ok(());
+    }
+    let Ok(volume) = serde_json::from_value::<VolumeSpecification>(specification.clone()) else {
+        return Ok(());
+    };
+    if !volume.encrypted {
+        return Ok(());
+    }
+    let backend = ObjectReference::of::<StorageBackend>(None, volume.backend.clone());
+    let can_encrypt =
+        get::<StorageBackend>(store, &backend, Consistency::Linearizable).await?.is_some_and(|backend| {
+            matches!(backend.specification.provider, StorageProviderSpecification::Distributed { .. })
+        });
+    if can_encrypt {
+        return Ok(());
+    }
+    Err(Refusal::Unready(format!(
+        "volumes on {} cannot be encrypted; only volumes on distributed backends can",
+        volume.backend
+    )))
+}
+
 pub async fn check_volume_growth(
     store: &dyn Store,
     reference: &ObjectReference,
@@ -109,10 +164,12 @@ pub async fn check_volume_growth(
     )))
 }
 
-fn distributed_settings(specification: &Value) -> Option<(Vec<ObjectName>, Durability)> {
+fn distributed_settings(specification: &Value) -> Option<(Vec<ObjectName>, Durability, Option<DeviceClass>)> {
     let backend: StorageBackendSpecification = serde_json::from_value(specification.clone()).ok()?;
     match backend.provider {
-        StorageProviderSpecification::Distributed { devices, durability, .. } => Some((devices, durability)),
+        StorageProviderSpecification::Distributed { devices, durability, device_class, .. } => {
+            Some((devices, durability, device_class))
+        }
         _ => None,
     }
 }
@@ -126,7 +183,7 @@ pub async fn check_distributed_backend(
     if reference.kind != StorageBackend::KIND {
         return Ok(());
     }
-    let Some((devices, durability)) = distributed_settings(specification) else {
+    let Some((devices, durability, device_class)) = distributed_settings(specification) else {
         return Ok(());
     };
     if !is_enabled {
@@ -155,6 +212,14 @@ pub async fn check_distributed_backend(
         };
         if !is_usable {
             return Err(Refusal::Unready(format!("{name} cannot be used: {:?}", device.status.state)));
+        }
+        if let Some(wanted) = device_class
+            && device.specification.class() != wanted
+        {
+            return Err(Refusal::Unready(format!(
+                "{name} is a {} disk, and this backend takes only {wanted} disks",
+                device.specification.class()
+            )));
         }
         let node =
             nodes.iter().find(|node| node.metadata.name.as_str() == device.specification.node.as_str());

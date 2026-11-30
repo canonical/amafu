@@ -1,6 +1,6 @@
 use amafu_api::ApiClient;
 use amafu_domain::Object;
-use amafu_domain::kinds::block_device::{BlockDevice, DeviceState};
+use amafu_domain::kinds::block_device::{BlockDevice, BlockDeviceSpecification, DeviceState};
 use clap::Subcommand;
 
 use crate::output::OutputFormat;
@@ -12,10 +12,13 @@ pub enum BlockDeviceCommand {
     List,
     #[command(about = "Show one disk")]
     Show { name: String },
+    #[command(about = "Erase a disk that no backend uses, so every block reads back as zeros")]
+    Erase { name: String },
 }
 
 fn state(device: &Object<BlockDevice>) -> String {
     match &device.status.state {
+        DeviceState::Available if device.specification.erase => String::from("available, erasing"),
         DeviceState::Available => String::from("available"),
         DeviceState::Unavailable { reason } => format!("unavailable: {reason}"),
         DeviceState::Claimed { backend, .. } => format!("claimed by {backend}"),
@@ -24,13 +27,14 @@ fn state(device: &Object<BlockDevice>) -> String {
 }
 
 impl Tabulated for BlockDevice {
-    const HEADINGS: &'static [&'static str] = &["NAME", "NODE", "SIZE", "MODEL", "HEALTH", "STATE"];
+    const HEADINGS: &'static [&'static str] = &["NAME", "NODE", "SIZE", "CLASS", "MODEL", "HEALTH", "STATE"];
 
     fn row(device: &Object<Self>) -> Vec<String> {
         vec![
             device.metadata.name.to_string(),
             device.specification.node.to_string(),
             format!("{} GiB", device.specification.size_bytes >> 30),
+            device.specification.class().to_string(),
             device.specification.model.clone(),
             health(device),
             state(device),
@@ -70,6 +74,14 @@ pub async fn run(
         }
         BlockDeviceCommand::Show { name } => {
             print_objects(&[client.get::<BlockDevice>(&name).await?], format)
+        }
+        BlockDeviceCommand::Erase { name } => {
+            let current = client.get::<BlockDevice>(&name).await?;
+            let specification = BlockDeviceSpecification { erase: true, ..current.specification };
+            let asked = client
+                .update::<BlockDevice>(&name, &specification, Some(current.metadata.generation))
+                .await?;
+            print_objects(&[asked], format)
         }
     }
 }

@@ -446,6 +446,7 @@ mod tests {
                     devices: devices.iter().map(|name| ObjectName::new(*name).unwrap()).collect(),
                     durability: Durability::default(),
                     placement_groups: GROUPS,
+                    device_class: None,
                 },
             },
             status: StorageBackendStatus::default(),
@@ -462,6 +463,7 @@ mod tests {
                 model: String::new(),
                 serial: String::new(),
                 is_rotational: false,
+                erase: false,
             },
             status: BlockDeviceStatus {
                 state: DeviceState::Claimed {
@@ -474,6 +476,7 @@ mod tests {
                 unreachable_peers: BTreeSet::new(),
                 io: None,
                 health: None,
+                erased_at: None,
             },
         }
     }

@@ -11,7 +11,7 @@ use amafu_domain::kinds::storage_backend::{StorageBackend, StorageProviderSpecif
 use amafu_domain::kinds::storage_placement::StoragePlacement;
 use amafu_domain::{Change, NodeName, Object, ObjectId, ObjectName, ObjectReference};
 use amafu_interfaces::objects::{apply, get, list, remove};
-use amafu_interfaces::{ActionError, Consistency, DiskAvailability, LocalDisks, ProbedDisk, Store};
+use amafu_interfaces::{ActionError, Clock, Consistency, DiskAvailability, LocalDisks, ProbedDisk, Store};
 use amafu_reconciler::{Controller, KeyMapping, WatchedKind};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,6 +37,7 @@ pub enum BlockDeviceAction {
     Report { name: ObjectName, observed_generation: u64, status: BlockDeviceStatus },
     Claim { name: ObjectName, path: String, owner: Owner },
     Release { name: ObjectName, path: String },
+    Erase { name: ObjectName, path: String, generation: u64, specification: BlockDeviceSpecification },
     Remove { name: ObjectName },
 }
 
@@ -48,6 +49,7 @@ fn specification_of(node: &NodeName, disk: &ProbedDisk) -> BlockDeviceSpecificat
         model: disk.model.clone(),
         serial: disk.serial.clone(),
         is_rotational: disk.is_rotational,
+        erase: false,
     }
 }
 
@@ -100,11 +102,21 @@ pub fn plan_block_devices(observation: &BlockDeviceObservation) -> Vec<BlockDevi
     for disk in &observation.probed {
         let name = block_device_name(&observation.node, &disk.stable_path);
         seen.insert(name.clone());
-        let specification = specification_of(&observation.node, disk);
+        let probed = specification_of(&observation.node, disk);
         let Some(device) = observation.devices.iter().find(|device| device.metadata.name == name) else {
-            actions.push(BlockDeviceAction::Register { name, specification });
+            actions.push(BlockDeviceAction::Register { name, specification: probed });
             continue;
         };
+        let specification = BlockDeviceSpecification { erase: device.specification.erase, ..probed };
+        if device.specification.erase && device.status.state == DeviceState::Available {
+            actions.push(BlockDeviceAction::Erase {
+                name,
+                path: disk.stable_path.clone(),
+                generation: device.metadata.generation,
+                specification: BlockDeviceSpecification { erase: false, ..specification },
+            });
+            continue;
+        }
         if device.specification != specification {
             actions.push(BlockDeviceAction::Update {
                 name: name.clone(),
@@ -137,12 +149,18 @@ pub struct BlockDeviceController {
     node: NodeName,
     store: Arc<dyn Store>,
     disks: Arc<dyn LocalDisks>,
+    clock: Arc<dyn Clock>,
 }
 
 impl BlockDeviceController {
     #[must_use]
-    pub fn new(node: NodeName, store: Arc<dyn Store>, disks: Arc<dyn LocalDisks>) -> Self {
-        Self { node, store, disks }
+    pub fn new(
+        node: NodeName,
+        store: Arc<dyn Store>,
+        disks: Arc<dyn LocalDisks>,
+        clock: Arc<dyn Clock>,
+    ) -> Self {
+        Self { node, store, disks, clock }
     }
 
     fn reference(name: &ObjectName) -> ObjectReference {
@@ -278,6 +296,16 @@ impl Controller for BlockDeviceController {
             }
             BlockDeviceAction::Remove { name } => {
                 remove::<BlockDevice>(store, &Self::reference(&name)).await?;
+            }
+            BlockDeviceAction::Erase { name, path, generation, specification } => {
+                tracing::info!(device = %name, "erasing a disk");
+                self.disks.erase(&path).await?;
+                let change =
+                    Change::UpdateSpecification { expected_generation: Some(generation), specification };
+                apply::<BlockDevice>(store, &Self::reference(&name), change).await?;
+                let erased_at = self.clock.now();
+                self.report(&name, |status| status.erased_at = Some(erased_at)).await?;
+                tracing::info!(device = %name, "the disk is erased");
             }
         }
         Ok(())

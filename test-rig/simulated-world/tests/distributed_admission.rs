@@ -10,7 +10,9 @@ mod distributed_admission {
     use amafu_domain::access::Role;
     use amafu_domain::durability::Durability;
     use amafu_domain::features::{Feature, FeatureLevel};
-    use amafu_domain::kinds::block_device::{BlockDevice, BlockDeviceSpecification, BlockDeviceStatus};
+    use amafu_domain::kinds::block_device::{
+        BlockDevice, BlockDeviceSpecification, BlockDeviceStatus, DeviceClass,
+    };
     use amafu_domain::kinds::cluster_version::{
         ClusterVersion, ClusterVersionSpecification, cluster_version_name,
     };
@@ -90,6 +92,7 @@ mod distributed_admission {
             model: String::new(),
             serial: String::new(),
             is_rotational: false,
+            erase: false,
         };
         create::<BlockDevice>(store, &name, specification).await;
         let reference = ObjectReference::of::<BlockDevice>(None, ObjectName::new(&name).unwrap());
@@ -104,6 +107,7 @@ mod distributed_admission {
                 devices,
                 durability,
                 placement_groups: 128,
+                device_class: None,
             },
         }
     }
@@ -170,12 +174,42 @@ mod distributed_admission {
             backend: pool.clone(),
             source_image: Some(ObjectName::new("noble").unwrap()),
             qos: None,
+            encrypted: false,
         };
         let refused =
             client.create::<Volume>(&ObjectName::new("root").unwrap(), &from_image).await.unwrap_err();
         assert!(refused.to_string().contains("cannot be copied into them yet"), "{refused}");
         let empty = VolumeSpecification { source_image: None, ..from_image };
         client.create::<Volume>(&ObjectName::new("data").unwrap(), &empty).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_backend_tied_to_a_device_class_refuses_disks_of_another_class() {
+        let (client, store) = api();
+        run_feature_level(&store, Feature::DistributedStorage.introduced_in()).await;
+        let disks = vec![
+            add_disk(&store, "node-1").await,
+            add_disk(&store, "node-2").await,
+            add_disk(&store, "node-3").await,
+        ];
+        let tied = |class| {
+            let mut specification = distributed(disks.clone(), Durability::default());
+            if let StorageProviderSpecification::Distributed { device_class, .. } =
+                &mut specification.provider
+            {
+                *device_class = Some(class);
+            }
+            specification
+        };
+        let refused = client
+            .create::<StorageBackend>(&ObjectName::new("fast").unwrap(), &tied(DeviceClass::Nvme))
+            .await
+            .unwrap_err();
+        assert!(refused.to_string().contains("only nvme disks"), "{refused}");
+        client
+            .create::<StorageBackend>(&ObjectName::new("pool").unwrap(), &tied(DeviceClass::Ssd))
+            .await
+            .unwrap();
     }
 
     #[tokio::test]
@@ -197,16 +231,26 @@ mod distributed_admission {
             async move {
                 let name = ObjectName::new(name).unwrap();
                 let current = client.get::<Volume>(name.as_str()).await.unwrap();
-                let specification =
-                    VolumeSpecification { size_gibibytes, backend, source_image: None, qos: None };
+                let specification = VolumeSpecification {
+                    size_gibibytes,
+                    backend,
+                    source_image: None,
+                    qos: None,
+                    encrypted: false,
+                };
                 client
                     .update::<Volume>(name.as_str(), &specification, Some(current.metadata.generation))
                     .await
             }
         };
         for (name, backend) in [("data", pool.clone()), ("scratch", local.clone())] {
-            let specification =
-                VolumeSpecification { size_gibibytes: 10, backend, source_image: None, qos: None };
+            let specification = VolumeSpecification {
+                size_gibibytes: 10,
+                backend,
+                source_image: None,
+                qos: None,
+                encrypted: false,
+            };
             client.create::<Volume>(&ObjectName::new(name).unwrap(), &specification).await.unwrap();
         }
         resize("data", 20, pool.clone()).await.unwrap();

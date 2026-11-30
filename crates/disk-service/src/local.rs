@@ -84,6 +84,14 @@ impl LocalDisks for SystemDisks {
         Ok(disk)
     }
 
+    async fn erase(&self, stable_path: &str) -> Result<(), ActionError> {
+        let path = stable_path.to_owned();
+        tokio::task::spawn_blocking(move || erase_whole_disk(Path::new(&path)))
+            .await
+            .map_err(failure)?
+            .map_err(|error| ActionError::retryable(format!("erasing {stable_path} failed: {error}")))
+    }
+
     async fn release(&self, stable_path: &str) -> Result<(), ActionError> {
         let path = stable_path.to_owned();
         tokio::task::spawn_blocking(move || label::erase_label(Path::new(&path)))
@@ -91,4 +99,19 @@ impl LocalDisks for SystemDisks {
             .map_err(failure)?
             .map_err(failure)
     }
+}
+
+const ERASE_CHUNK: u64 = 1 << 30;
+
+fn erase_whole_disk(device: &Path) -> std::io::Result<()> {
+    use rustix::fs::{FallocateFlags, fallocate};
+    let file = std::fs::OpenOptions::new().write(true).open(device)?;
+    let size = crate::extents::space_of(device, &file);
+    let mut offset = 0;
+    while offset < size {
+        let length = ERASE_CHUNK.min(size - offset);
+        fallocate(&file, FallocateFlags::PUNCH_HOLE | FallocateFlags::KEEP_SIZE, offset, length)?;
+        offset += length;
+    }
+    file.sync_all()
 }
