@@ -14,6 +14,14 @@ pub fn port_for(path: &str) -> u16 {
 }
 pub const REQUEST_HEADER: &str = "x-amafu-extent-request";
 pub const VERSION_HEADER: &str = "x-amafu-extent-version";
+pub const PROTOCOL_HEADER: &str = "x-amafu-disk-protocol";
+pub const PROTOCOL_VERSION: u32 = 1;
+pub const OLDEST_PROTOCOL_VERSION: u32 = 1;
+
+#[must_use]
+pub fn speaks(version: Option<u32>) -> bool {
+    (OLDEST_PROTOCOL_VERSION..=PROTOCOL_VERSION).contains(&version.unwrap_or(1))
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClientWrite {

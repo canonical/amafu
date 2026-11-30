@@ -4,7 +4,9 @@ use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use amafu_api::server::{crypto_provider, parse_certificates};
-use amafu_blockstore::protocol::{DISK_SERVICE_PORT, REQUEST_HEADER, paths, port_for};
+use amafu_blockstore::protocol::{
+    DISK_SERVICE_PORT, PROTOCOL_HEADER, PROTOCOL_VERSION, REQUEST_HEADER, paths, port_for,
+};
 use amafu_domain::NodeName;
 use amafu_domain::kinds::block_device::DiskId;
 use bytes::Bytes;
@@ -111,6 +113,7 @@ impl StorageTransport {
             let mut call = client
                 .post(format!("https://{node}:{port}{path}"))
                 .header(REQUEST_HEADER, header.clone())
+                .header(PROTOCOL_HEADER, PROTOCOL_VERSION.to_string())
                 .timeout(timeout_for(path))
                 .body(body);
             if let Some(disk) = disk {

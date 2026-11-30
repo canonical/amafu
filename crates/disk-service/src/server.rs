@@ -3,8 +3,9 @@ use std::sync::{Arc, PoisonError, RwLock};
 
 use amafu_api::node_identity::PeerCertificate;
 use amafu_blockstore::protocol::{
-    Adopt, ClientRead, ClientWrite, DeleteExtents, FetchExtent, ForgetVolume, GroupInventory, Outcome, Ping,
-    REQUEST_HEADER, ReplicatedWrite, VERSION_HEADER, WholeExtent, paths,
+    Adopt, ClientRead, ClientWrite, DeleteExtents, FetchExtent, ForgetVolume, GroupInventory,
+    OLDEST_PROTOCOL_VERSION, Outcome, PROTOCOL_HEADER, PROTOCOL_VERSION, Ping, REQUEST_HEADER,
+    ReplicatedWrite, VERSION_HEADER, WholeExtent, paths, speaks,
 };
 use amafu_blockstore::rules::Refusal;
 use amafu_domain::NodeName;
@@ -89,7 +90,20 @@ pub fn disk_service_router(registry: Arc<DiskRegistry>, authenticator: Arc<dyn P
         .route(paths::PLACEMENT, post(placement))
         .route(paths::PING, post(ping))
         .layer(DefaultBodyLimit::max(LARGEST_BODY_BYTES))
+        .layer(axum::middleware::from_fn(only_known_protocols))
         .with_state(ServerState { registry, authenticator })
+}
+
+async fn only_known_protocols(request: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    let version = request.headers().get(PROTOCOL_HEADER).and_then(|value| value.to_str().ok()?.parse().ok());
+    if !speaks(version) {
+        let message = format!(
+            "this disk speaks protocol versions {OLDEST_PROTOCOL_VERSION} to {PROTOCOL_VERSION}, not {}",
+            version.unwrap_or_default()
+        );
+        return (StatusCode::BAD_REQUEST, message).into_response();
+    }
+    next.run(request).await
 }
 
 fn refused(refusal: Refusal) -> Response {
@@ -357,6 +371,18 @@ mod tests {
         async fn caller(&self, _peer: &PeerCertificate) -> Result<Caller, String> {
             Err(String::from("unknown"))
         }
+    }
+
+    #[tokio::test]
+    async fn a_peer_speaking_a_newer_protocol_is_told_so() {
+        let router = disk_service_router(Arc::default(), Arc::new(NobodyIsKnown))
+            .layer(Extension(PeerCertificate(None)));
+        let request = Request::post(paths::PING)
+            .header(PROTOCOL_HEADER, (PROTOCOL_VERSION + 1).to_string())
+            .body(Body::empty())
+            .unwrap();
+        let response = router.oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     }
 
     #[tokio::test]
