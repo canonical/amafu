@@ -3,8 +3,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use amafu_blockstore::protocol::{
-    Adopt, ClientRead, ClientWrite, DeleteExtents, FetchExtent, GroupInventory, InventoryEntry, Outcome,
-    Ping, ReplicatedWrite, WholeExtent,
+    Adopt, ClientDiscard, ClientRead, ClientWrite, DeleteExtents, FetchExtent, GroupInventory,
+    InventoryEntry, Outcome, Ping, ReplicatedWrite, WholeExtent,
 };
 use amafu_blockstore::recovery::{ExtentVersions, differences};
 use amafu_blockstore::rules::{
@@ -276,6 +276,42 @@ impl DiskService {
                     tracing::debug!(%refusal, "a recovering copy missed a write; recovery will bring it up to date");
                 }
                 _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    pub async fn client_discard(&self, request: ClientDiscard) -> Answer<()> {
+        self.recovery.note_guest_io(Instant::now());
+        let _gate = self.gates.pass(&request.stamp.group).await;
+        let placement = self.as_primary(&request.stamp).await?;
+        let group = placement
+            .group(request.stamp.group)
+            .ok_or(Refusal::UnknownGroup { group: request.stamp.group })?;
+        let extent = request.extent;
+        let _extent = self.extent_locks.lock(&extent).await;
+        self.on_disk(move |extents| extents.delete(extent)).await?;
+        let deletion = DeleteExtents {
+            stamp: self.stamp(request.stamp.group, request.stamp.epoch),
+            sender: self.me,
+            extents: vec![extent],
+        };
+        let is_reachable =
+            |disk: &DiskId| placement.disks.get(disk).is_some_and(|placed| placed.is_reachable);
+        let others = group.members.iter().filter(|member| {
+            member.disk != self.me && (member.role == MemberRole::Active || is_reachable(&member.disk))
+        });
+        let deletions = others.map(|member| {
+            let deletion = &deletion;
+            async move {
+                let deleted =
+                    self.peers.delete(member.disk, deletion).await.map_err(unreachable_peer).and_then(done);
+                (member.role, deleted)
+            }
+        });
+        for (role, deleted) in join_all(deletions).await {
+            if let (MemberRole::Active, Err(refusal)) = (role, deleted) {
+                return Err(refusal);
             }
         }
         Ok(())

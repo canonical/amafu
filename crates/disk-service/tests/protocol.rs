@@ -8,8 +8,8 @@ mod protocol {
 
     use amafu_blockstore::membership::{self, GroupView};
     use amafu_blockstore::protocol::{
-        Adopt, ClientRead, ClientWrite, DeleteExtents, FetchExtent, GroupInventory, InventoryEntry, Outcome,
-        Ping, ReplicatedWrite, WholeExtent,
+        Adopt, ClientDiscard, ClientRead, ClientWrite, DeleteExtents, FetchExtent, GroupInventory,
+        InventoryEntry, Outcome, Ping, ReplicatedWrite, WholeExtent,
     };
     use amafu_blockstore::rules::{Refusal, Stamp};
     use amafu_blockstore::{BLOCK_BYTES, ExtentAddress};
@@ -258,6 +258,13 @@ mod protocol {
             Ok(self.service(primary).client_read(request).await?.to_vec())
         }
 
+        async fn discard(&self, extent: ExtentAddress) -> Answer<()> {
+            let (group, epoch, primary) = self.primary_of(extent);
+            let request =
+                ClientDiscard { stamp: Stamp { group, epoch, client: self.client.clone() }, extent };
+            self.service(primary).client_discard(request).await
+        }
+
         fn version_on(&self, disk: DiskId, extent: ExtentAddress) -> Option<u64> {
             let index = usize::try_from(disk.0.as_u128() - 1).unwrap();
             ExtentStore::open(self.disks[index].path()).unwrap().version(extent)
@@ -276,6 +283,33 @@ mod protocol {
         for member in [disk(1), disk(2), disk(3)] {
             assert_eq!(cluster.version_on(member, extent(0)), Some(1), "{member}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_discarded_extent_is_gone_from_every_copy_reads_as_zeros_and_can_be_written_again() {
+        let cluster = Cluster::of_three().await;
+        cluster.write(extent(0), 5).await.unwrap();
+        cluster.write(extent(0), 6).await.unwrap();
+        cluster.discard(extent(0)).await.unwrap();
+        for member in [disk(1), disk(2), disk(3)] {
+            assert_eq!(cluster.version_on(member, extent(0)), None, "{member}");
+        }
+        assert_eq!(cluster.read(extent(0)).await.unwrap(), vec![0; 4096]);
+        cluster.write(extent(0), 7).await.unwrap();
+        assert_eq!(cluster.read(extent(0)).await.unwrap(), vec![7; 4096]);
+        for member in [disk(1), disk(2), disk(3)] {
+            assert_eq!(cluster.version_on(member, extent(0)), Some(1), "{member}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_discard_fails_while_an_active_copy_cannot_be_reached() {
+        let cluster = Cluster::of_three().await;
+        cluster.write(extent(1), 5).await.unwrap();
+        let (_, _, primary) = cluster.primary_of(extent(1));
+        let secondary = [disk(1), disk(2), disk(3)].into_iter().find(|disk| *disk != primary).unwrap();
+        cluster.take_down(secondary);
+        assert!(cluster.discard(extent(1)).await.is_err());
     }
 
     #[tokio::test]

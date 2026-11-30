@@ -27,7 +27,7 @@ pub fn timeout_for(path: &str) -> Duration {
     match path {
         paths::PING => PING_TIMEOUT,
         paths::REPLICATE => REPLICATION_TIMEOUT,
-        paths::CLIENT_READ | paths::CLIENT_WRITE => CLIENT_TIMEOUT,
+        paths::CLIENT_READ | paths::CLIENT_WRITE | paths::CLIENT_DISCARD => CLIENT_TIMEOUT,
         _ => REQUEST_TIMEOUT,
     }
 }

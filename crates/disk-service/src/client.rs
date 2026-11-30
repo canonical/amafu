@@ -2,8 +2,9 @@ use std::net::SocketAddrV4;
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
 
+use amafu_blockstore::EXTENT_BYTES;
 use amafu_blockstore::extent::{ExtentSpan, spans};
-use amafu_blockstore::protocol::{ClientRead, ClientWrite, ForgetVolume, Outcome, paths};
+use amafu_blockstore::protocol::{ClientDiscard, ClientRead, ClientWrite, ForgetVolume, Outcome, paths};
 use amafu_blockstore::rules::{Refusal, Stamp};
 use amafu_domain::NodeName;
 use amafu_domain::kinds::block_device::DiskId;
@@ -224,6 +225,55 @@ impl ExtentClient {
                     let request =
                         ClientWrite { stamp: target.stamp.clone(), extent: span.extent, offset: span.offset };
                     match self.send(&target, paths::CLIENT_WRITE, &request, part.clone()).await {
+                        Ok(reply) => match serde_json::from_slice::<Outcome>(&reply.body) {
+                            Ok(Outcome::Done) => return Ok(()),
+                            Ok(Outcome::Refused(refusal)) => retry_or_fail(refusal)?,
+                            Err(_) => (false, format!("the primary answered {}", reply.status)),
+                        },
+                        Err(reason) => (true, reason),
+                    }
+                }
+                Err(reason) => (false, reason),
+            };
+            self.retry_after(refresh, reason, &mut backoff).await?;
+        }
+    }
+
+    pub async fn discard(
+        &self,
+        volume: Uuid,
+        offset: u64,
+        length: u64,
+        must_zero: bool,
+    ) -> Result<(), ClientFailure> {
+        try_join_all(spans(volume, offset, length).map(|span| async move {
+            if span.offset == 0 && span.length == EXTENT_BYTES {
+                self.discard_extent(&span).await
+            } else if must_zero {
+                self.write_zeros(&span).await
+            } else {
+                Ok(())
+            }
+        }))
+        .await
+        .map(drop)
+    }
+
+    async fn write_zeros(&self, span: &ExtentSpan) -> Result<(), ClientFailure> {
+        let zeros = Bytes::from(vec![0_u8; usize::try_from(span.length).unwrap_or_default()]);
+        self.write_span(span, zeros).await
+    }
+
+    async fn discard_extent(&self, span: &ExtentSpan) -> Result<(), ClientFailure> {
+        let mut backoff = Backoff::new();
+        loop {
+            let (refresh, reason) = match self.target_for(span).await {
+                Ok(target) => {
+                    let request = ClientDiscard { stamp: target.stamp.clone(), extent: span.extent };
+                    match self.send(&target, paths::CLIENT_DISCARD, &request, Bytes::new()).await {
+                        Ok(reply) if reply.status == StatusCode::NOT_FOUND => {
+                            return self.write_zeros(span).await;
+                        }
                         Ok(reply) => match serde_json::from_slice::<Outcome>(&reply.body) {
                             Ok(Outcome::Done) => return Ok(()),
                             Ok(Outcome::Refused(refusal)) => retry_or_fail(refusal)?,

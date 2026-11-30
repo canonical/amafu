@@ -3,7 +3,7 @@ use std::sync::{Arc, PoisonError, RwLock};
 
 use amafu_api::node_identity::PeerCertificate;
 use amafu_blockstore::protocol::{
-    Adopt, ClientRead, ClientWrite, DeleteExtents, FetchExtent, ForgetVolume, GroupInventory,
+    Adopt, ClientDiscard, ClientRead, ClientWrite, DeleteExtents, FetchExtent, ForgetVolume, GroupInventory,
     OLDEST_PROTOCOL_VERSION, Outcome, PROTOCOL_HEADER, PROTOCOL_VERSION, Ping, REQUEST_HEADER,
     ReplicatedWrite, VERSION_HEADER, WholeExtent, paths, speaks,
 };
@@ -80,6 +80,7 @@ pub fn disk_service_router(registry: Arc<DiskRegistry>, authenticator: Arc<dyn P
     Router::new()
         .route(paths::CLIENT_WRITE, post(client_write))
         .route(paths::CLIENT_READ, post(client_read))
+        .route(paths::CLIENT_DISCARD, post(client_discard))
         .route(paths::REPLICATE, post(replicate))
         .route(paths::WHOLE_EXTENT, post(put_whole))
         .route(paths::FETCH, post(fetch_whole))
@@ -188,6 +189,21 @@ async fn client_write(
         return forbidden("a node writes only in its own name").into_response();
     }
     outcome(call.disk.client_write(call.request, body).await)
+}
+
+async fn client_discard(
+    State(state): State<ServerState>,
+    Extension(peer): Extension<PeerCertificate>,
+    headers: HeaderMap,
+) -> Response {
+    let call = match call::<ClientDiscard>(&state, &peer, &headers).await {
+        Ok(call) => call,
+        Err(rejected) => return rejected.into_response(),
+    };
+    if call.request.stamp.client != call.caller.node {
+        return forbidden("a node discards only in its own name").into_response();
+    }
+    outcome(call.disk.client_discard(call.request).await)
 }
 
 async fn client_read(

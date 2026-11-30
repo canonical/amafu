@@ -31,6 +31,12 @@ pub struct ClientWrite {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClientDiscard {
+    pub stamp: Stamp,
+    pub extent: ExtentAddress,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClientRead {
     pub stamp: Stamp,
     pub extent: ExtentAddress,
@@ -107,6 +113,7 @@ pub enum Outcome {
 pub mod paths {
     pub const CLIENT_WRITE: &str = "/v1/extents/write";
     pub const CLIENT_READ: &str = "/v1/extents/read";
+    pub const CLIENT_DISCARD: &str = "/v1/extents/discard";
     pub const REPLICATE: &str = "/v1/extents/replicate";
     pub const WHOLE_EXTENT: &str = "/v1/extents/whole";
     pub const INVENTORY: &str = "/v1/groups/inventory";
