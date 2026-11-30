@@ -80,6 +80,7 @@ pub struct NodeNetworkObservation {
     pub realized: RealizedNetwork,
     pub wanted_endpoints: BTreeMap<ObjectReference, NetworkEndpointSpecification>,
     pub published_endpoints: BTreeMap<ObjectReference, NetworkEndpointSpecification>,
+    pub half_removed_endpoints: BTreeSet<ObjectReference>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -87,6 +88,7 @@ pub enum NodeNetworkAction {
     Converge(NodeNetworkState),
     Publish { endpoint: ObjectReference, specification: NetworkEndpointSpecification },
     Withdraw { endpoint: ObjectReference },
+    FinishRemoval { endpoint: ObjectReference },
 }
 
 fn project_key(project: Option<&ProjectName>) -> String {
@@ -349,8 +351,17 @@ pub fn wanted_endpoints(view: &NetworkView) -> BTreeMap<ObjectReference, Network
 pub fn published_endpoints(view: &NetworkView) -> BTreeMap<ObjectReference, NetworkEndpointSpecification> {
     view.endpoints
         .iter()
-        .filter(|endpoint| endpoint.specification.node == view.node)
+        .filter(|endpoint| endpoint.specification.node == view.node && !endpoint.metadata.is_deleting)
         .map(|endpoint| (endpoint.reference(), endpoint.specification.clone()))
+        .collect()
+}
+
+#[must_use]
+pub fn half_removed_endpoints(view: &NetworkView) -> BTreeSet<ObjectReference> {
+    view.endpoints
+        .iter()
+        .filter(|endpoint| endpoint.specification.node == view.node && endpoint.metadata.is_deleting)
+        .map(Object::reference)
         .collect()
 }
 
@@ -365,9 +376,13 @@ pub fn plan_node_network(observation: &NodeNetworkObservation) -> Vec<NodeNetwor
     if observation.last_applied.as_ref() != Some(desired) || !is_realized {
         actions.push(NodeNetworkAction::Converge(desired.clone()));
     }
+    for endpoint in &observation.half_removed_endpoints {
+        actions.push(NodeNetworkAction::FinishRemoval { endpoint: endpoint.clone() });
+    }
     for (endpoint, specification) in &observation.wanted_endpoints {
         let port = PortKey { vm_id: specification.vm_id, index: specification.index };
-        if observation.realized.ports.contains(&port)
+        if !observation.half_removed_endpoints.contains(endpoint)
+            && observation.realized.ports.contains(&port)
             && observation.published_endpoints.get(endpoint) != Some(specification)
         {
             actions.push(NodeNetworkAction::Publish {
@@ -471,6 +486,7 @@ impl Controller for NodeNetworkController {
             realized,
             wanted_endpoints: wanted,
             published_endpoints: published_endpoints(&view),
+            half_removed_endpoints: half_removed_endpoints(&view),
         })
     }
 
@@ -509,6 +525,9 @@ impl Controller for NodeNetworkController {
             }
             NodeNetworkAction::Withdraw { endpoint } => {
                 apply::<NetworkEndpoint>(store, &endpoint, Change::Delete).await?;
+                remove::<NetworkEndpoint>(store, &endpoint).await?;
+            }
+            NodeNetworkAction::FinishRemoval { endpoint } => {
                 remove::<NetworkEndpoint>(store, &endpoint).await?;
             }
         }
@@ -750,6 +769,7 @@ mod tests {
             },
             wanted_endpoints: wanted_endpoints(&observed),
             published_endpoints: BTreeMap::new(),
+            half_removed_endpoints: BTreeSet::new(),
         };
         assert!(matches!(plan_node_network(&fresh).as_slice(), [NodeNetworkAction::Publish { .. }]));
         let published =
@@ -757,6 +777,28 @@ mod tests {
         assert_eq!(plan_node_network(&published), Vec::new());
         let gone = NodeNetworkObservation { wanted_endpoints: BTreeMap::new(), ..published };
         assert!(matches!(plan_node_network(&gone).as_slice(), [NodeNetworkAction::Withdraw { .. }]));
+    }
+
+    #[test]
+    fn an_endpoint_left_half_removed_is_removed_and_then_published_again() {
+        let web = vm("web", "node-0", [10, 1, 0, 2], &[]);
+        let observed = view(&node("node-0"), vec![web]);
+        let state = desired_network_state(&observed);
+        let wanted = wanted_endpoints(&observed);
+        let stuck = NodeNetworkObservation {
+            desired: state.clone(),
+            last_applied: Some(state.clone()),
+            realized: RealizedNetwork {
+                segments: state.segments.iter().map(|segment| segment.key.clone()).collect(),
+                ports: state.ports.iter().map(|port| port.key).collect(),
+            },
+            wanted_endpoints: wanted.clone(),
+            published_endpoints: BTreeMap::new(),
+            half_removed_endpoints: wanted.keys().cloned().collect(),
+        };
+        assert!(matches!(plan_node_network(&stuck).as_slice(), [NodeNetworkAction::FinishRemoval { .. }]));
+        let removed = NodeNetworkObservation { half_removed_endpoints: BTreeSet::new(), ..stuck };
+        assert!(matches!(plan_node_network(&removed).as_slice(), [NodeNetworkAction::Publish { .. }]));
     }
 
     #[test]
@@ -769,6 +811,7 @@ mod tests {
             realized,
             wanted_endpoints: BTreeMap::new(),
             published_endpoints: BTreeMap::new(),
+            half_removed_endpoints: BTreeSet::new(),
         };
         assert_eq!(
             plan_node_network(&observation(None, RealizedNetwork::default())),
