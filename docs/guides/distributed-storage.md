@@ -105,6 +105,24 @@ amafu volume limit data --clear
   - Nobody can read the keyring back through the API.
   - The keyring lives in the cluster store, so **back up the store**: losing it loses every encrypted volume.
 
+## Snapshots and clones
+
+```sh
+amafu volume-snapshot create nightly --volume data          # also while a VM writes to it
+amafu volume-snapshot list
+amafu volume create data-copy --size 100 --backend pool --from-snapshot nightly
+amafu volume-snapshot delete nightly                       # once no clone uses it
+```
+
+- **Consistency:** a snapshot is crash-consistent. The volume device holds new writes for a moment while those
+  already in flight finish, and the snapshot shows as `ready` once the device has moved on.
+- **Cost:** a snapshot is instant. The first write to each 4 MiB extent after a snapshot first keeps a copy of the
+  old contents, which counts towards the backend's used space until no snapshot needs it. Each disk tidies those
+  copies every 10 minutes.
+- **Clones:** a clone shares the snapshot's data until it is written. It lives on the same backend as its source
+  and is at least as large. A clone of an encrypted volume shares the source's key, rewrapped for the clone.
+- **Deleting:** a volume cannot be deleted while it has snapshots, nor a snapshot while it has clones.
+
 ## When something goes wrong
 
 | Symptom | Likely cause | What to do |

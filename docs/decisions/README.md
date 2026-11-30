@@ -42,4 +42,4 @@ Each record states a decision that is hard to reverse, why it was taken, and wha
 | [0036](0036-built-in-distributed-block-storage.md) | A built-in distributed block store, written in Rust |
 | [0037](0037-dependable-operations-and-production-grade-distributed-storage.md) | Dependable operations first, then production-grade distributed storage (proposed) |
 | [0038](0038-surviving-a-store-wide-leader-loss.md) | Surviving a store-wide leader loss without fencing every node (proposed) |
-| [0039](0039-snapshots-and-clones-of-distributed-volumes.md) | Snapshots and clones of distributed volumes (proposed) |
+| [0039](0039-snapshots-and-clones-of-distributed-volumes.md) | Snapshots and clones of distributed volumes (accepted) |

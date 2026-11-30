@@ -1,6 +1,6 @@
 # 0039: Snapshots and clones of distributed volumes
 
-Status: proposed
+Status: accepted, implemented in 26.11.64
 
 ## Context
 
@@ -67,6 +67,18 @@ A volume that no VM uses needs no barrier.
 - Inventories and recovery compare `(address, label, frozen)` instead of addresses alone, so a recovering copy also
   receives every frozen copy.
 - Disks on format 1 are upgraded in place when they are opened: every existing extent is live, with label 0.
+
+## Implementation notes
+
+- The disk format did not need to change. The label and the frozen flag sit in a separately checksummed section
+  after the existing header checksum, and an all-zero section reads as a live extent labelled 0. Feature level 5
+  gates snapshots, so a disk holds frozen copies only once every node can read them.
+- A snapshot is recorded with its generation before its volume's generation advances. Otherwise a write in the new
+  generation could freeze data before any snapshot names that generation, and a disk's cleanup could forget it.
+- A disk's cleanup reads its extent states before it lists snapshots, for the same reason.
+- A clone discards by writing zeros, because deleting its extent would expose the base's data again.
+- Verified on the lab on 2026-11-30: a snapshot taken while the guest wrote, then a clone attached to a new VM,
+  read back exactly the data at snapshot time. A partial write to the clone kept the rest of the inherited extent.
 
 ## Consequences
 
