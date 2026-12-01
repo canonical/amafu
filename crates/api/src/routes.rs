@@ -9,8 +9,10 @@ use axum::routing::{get, post};
 use axum::{Router, middleware};
 use http::Uri;
 
+use crate::accounts::{self, ProviderHealth, SignInGuard};
 use crate::authentication::Authenticator;
 use crate::handlers::{create_object, delete_object, get_object, list_objects, update_object, watch_object};
+use crate::identity_provider::ProviderMonitor;
 use crate::key_directory::{self, KeyDirectory};
 use crate::platform_tokens;
 use crate::request_chain::{RequestContext, request_chain};
@@ -175,6 +177,17 @@ fn credential_routes(router: Router<ApiState>) -> Router<ApiState> {
             ),
         )
         .route(
+            "/v1/users/{name}/password",
+            axum::routing::put(
+                |State(state): State<ApiState>,
+                 Extension(context): Context,
+                 Path(name): Path<String>,
+                 axum::Json(request): axum::Json<accounts::NewPassword>| {
+                    accounts::set_password(state, context, name, request)
+                },
+            ),
+        )
+        .route(
             "/v1/service-accounts/{name}/secrets/{id}",
             axum::routing::delete(
                 |State(state): State<ApiState>,
@@ -188,7 +201,26 @@ fn credential_routes(router: Router<ApiState>) -> Router<ApiState> {
 }
 
 fn public_router(state: ApiState) -> Router<ApiState> {
+    let guard = Arc::new(SignInGuard::default());
+    let health: Arc<dyn ProviderHealth> = ProviderMonitor::start(Arc::clone(&state.store));
+    let (setup_guard, options_health) = (Arc::clone(&guard), Arc::clone(&health));
     Router::new()
+        .route(
+            "/v1/sign-in",
+            get(move |State(state): State<ApiState>| accounts::options(state, Arc::clone(&options_health)))
+                .post(
+                    move |State(state): State<ApiState>,
+                          axum::Json(request): axum::Json<accounts::SignIn>| {
+                        accounts::sign_in(state, Arc::clone(&guard), Arc::clone(&health), request)
+                    },
+                ),
+        )
+        .route(
+            "/v1/setup",
+            post(move |State(state): State<ApiState>, axum::Json(request): axum::Json<accounts::Setup>| {
+                accounts::set_up(state, Arc::clone(&setup_guard), request)
+            }),
+        )
         .route(JWKS_PATH, get(move || platform_tokens::json_web_keys(state.clone())))
         .route("/.well-known/openid-configuration", get(platform_tokens::discovery))
         .route(

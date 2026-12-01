@@ -14,6 +14,7 @@ use amafu_domain::kinds::network::Network;
 use amafu_domain::kinds::node::{Node, NodeSpecification};
 use amafu_domain::kinds::operation::OperationStatus;
 use amafu_domain::kinds::ssh_key::{SshKey, SshKeyGroup, SshKeyGroupSpecification};
+use amafu_domain::kinds::user::{User, UserSpecification};
 use amafu_domain::kinds::vm::{Vm, VmSpecification};
 use amafu_domain::labels::owning_environment;
 use amafu_domain::{ObjectName, ObjectReference, ProjectName, Resource};
@@ -21,6 +22,7 @@ use amafu_interfaces::objects::{get, list};
 use amafu_interfaces::{Consistency, ObjectStoreError, Store};
 use serde_json::Value;
 
+use crate::account_admission::protect_last_local_admin;
 use crate::ssh_key_admission;
 use crate::storage_admission;
 
@@ -77,6 +79,14 @@ impl StoreAdmission<'_> {
 
     pub async fn on_update(&self, reference: &ObjectReference, specification: &Value) -> Result<(), Refusal> {
         self.refuse_if_owned(reference).await?;
+        if reference.kind == User::KIND {
+            protect_last_local_admin(
+                self.store,
+                reference,
+                Some(&decode::<UserSpecification>(specification)?),
+            )
+            .await?;
+        }
         self.refuse_before_its_feature(reference, specification).await?;
         self.admit_storage(reference, specification).await?;
         self.refuse_missing_keys(reference, specification).await
@@ -149,6 +159,7 @@ impl StoreAdmission<'_> {
 
     pub async fn on_delete(&self, reference: &ObjectReference) -> Result<(), Refusal> {
         self.refuse_if_owned(reference).await?;
+        protect_last_local_admin(self.store, reference, None).await?;
         let mut holders = storage_admission::snapshot_holders(self.store, reference).await?;
         holders.extend(match reference.kind.as_str() {
             "Volume" => self.volume_holders(reference).await?,

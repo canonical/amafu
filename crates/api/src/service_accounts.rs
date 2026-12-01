@@ -265,11 +265,25 @@ async fn federated(
     if trusts(&account.specification, &verified) { Ok(()) } else { Err("the subject token does not verify") }
 }
 
-fn mint(state: &ApiState, project: &ProjectName, account: &Object<ServiceAccount>, role: Role) -> Claims {
-    let subject = service_subject(project, &account.metadata.name);
-    Claims::new(ISSUER, &subject, API_AUDIENCE, state.clock.now(), API_TOKEN_LIFETIME)
+pub(crate) async fn issue_api_token(
+    state: &ApiState,
+    subject: &str,
+    role: Role,
+    project: &ProjectName,
+    lifetime: Duration,
+) -> Result<serde_json::Value, String> {
+    let claims = Claims::new(ISSUER, subject, API_AUDIENCE, state.clock.now(), lifetime)
         .with("role", json!(role))
-        .with("project", json!(project.to_string()))
+        .with("project", json!(project.to_string()));
+    let issued = Keyring::new(Arc::clone(&state.store))
+        .sign(&claims, state.clock.now())
+        .await
+        .map_err(|error| error.to_string())?;
+    Ok(json!({
+        "access_token": issued.token,
+        "token_type": "Bearer",
+        "expires_in": lifetime.whole_seconds(),
+    }))
 }
 
 pub async fn exchange(state: ApiState, Json(request): Json<TokenRequest>) -> Response {
@@ -291,17 +305,13 @@ pub async fn exchange(state: ApiState, Json(request): Json<TokenRequest>) -> Res
         tracing::warn!(client = %request.client_id, description, "a service account token was refused");
         return refused("invalid_client", description);
     }
-    let claims = mint(&state, &project, &account, account.specification.role);
-    match Keyring::new(Arc::clone(&state.store)).sign(&claims, state.clock.now()).await {
-        Ok(issued) => {
+    let subject = service_subject(&project, &account.metadata.name);
+    let role = account.specification.role;
+    match issue_api_token(&state, &subject, role, &project, API_TOKEN_LIFETIME).await {
+        Ok(token) => {
             tracing::info!(client = %request.client_id, "a service account token was issued");
-            Json(json!({
-                "access_token": issued.token,
-                "token_type": "Bearer",
-                "expires_in": API_TOKEN_LIFETIME.whole_seconds(),
-            }))
-            .into_response()
+            Json(token).into_response()
         }
-        Err(error) => (StatusCode::SERVICE_UNAVAILABLE, error.to_string()).into_response(),
+        Err(error) => (StatusCode::SERVICE_UNAVAILABLE, error).into_response(),
     }
 }
