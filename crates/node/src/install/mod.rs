@@ -114,7 +114,15 @@ fn write_disk(
         mke2fs: tool("mke2fs"),
         codepages: Some(Path::new(TOOLS_DIRECTORY).join("gconv")),
     };
-    let table = installation.run(tools, image, &configuration, report)?;
+    let table = installation.run(tools, image, &configuration, report).map_err(|error| {
+        if find_partition(Path::new(SYSFS_BLOCK), INSTALLER_PARTITION_NAME).is_none() {
+            anyhow::anyhow!(
+                "the installer stick was removed while the disk was written; put it back and start again"
+            )
+        } else {
+            anyhow::Error::from(error)
+        }
+    })?;
     register_boot_entry(&table);
     Ok(installation.device.display().to_string())
 }
