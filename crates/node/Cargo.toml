@@ -24,6 +24,7 @@ amafu-controllers.workspace = true
 amafu-dashboard.workspace = true
 amafu-domain.workspace = true
 amafu-hypervisor.workspace = true
+amafu-install-wizard.workspace = true
 amafu-installation.workspace = true
 amafu-image-catalog.workspace = true
 amafu-interfaces.workspace = true

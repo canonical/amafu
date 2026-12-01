@@ -1,4 +1,8 @@
+mod console;
+mod machine;
+
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use amafu_boot_slots::EspLayout;
@@ -37,7 +41,7 @@ pub fn is_install_mode() -> bool {
 }
 
 fn say(line: &str) {
-    println!("{line}");
+    println!("amafu installer: {line}");
 }
 
 fn tool(name: &str) -> ExternalTool {
@@ -78,55 +82,66 @@ fn configuration_for(answers: &Answers, image: &VerifiedImage) -> anyhow::Result
     }
 }
 
-fn stage_name(stage: Stage) -> &'static str {
-    match stage {
-        Stage::Staging => "Preparing the boot files",
-        Stage::Erasing => "Erasing the disk",
-        Stage::Partitioning => "Creating the partitions",
-        Stage::Formatting => "Formatting amafu-boot and amafu-data",
-        Stage::Copying => "Writing the boot loader and the image",
-        Stage::Checking => "Checking the boot partition against what was written",
-    }
-}
-
-async fn install(media: &InstallMedia) -> anyhow::Result<()> {
-    say("amafu installer: checking the image on the stick");
-    let image = media.verify()?;
-    say(&format!("amafu installer: image {} is signed and intact", image.image.version));
-    let Some(answers) = Answers::load(&media.answers())? else {
-        anyhow::bail!("there is no answer file on the stick");
-    };
-    amafu_network::configure_underlay(&answers.network.underlay()).await?;
-    let configuration = configuration_for(&answers, &image)?;
+fn write_disk(
+    answers: &Answers,
+    image: &VerifiedImage,
+    report: &mut dyn FnMut(Stage),
+) -> anyhow::Result<String> {
+    let configuration = configuration_for(answers, image)?;
     let installation = Installation {
         device: Path::new("/dev").join(&answers.disk.device),
         disk_use: answers.disk.disk_use,
         work: PathBuf::from(WORK_DIRECTORY),
     };
     let tools = DiskTools { mtools: tool("mtools"), mke2fs: tool("mke2fs") };
-    let device = installation.device.display().to_string();
-    let layout = tokio::task::spawn_blocking(move || {
-        installation.run(tools, &image, &configuration, &mut |stage| {
-            say(&format!("amafu installer: {}", stage_name(stage)))
-        })
-    })
-    .await??;
-    say(&format!(
-        "amafu installer: Amafu is installed on {device} ({} partitions)",
-        layout.partitions().len()
-    ));
+    installation.run(tools, image, &configuration, report)?;
+    Ok(installation.device.display().to_string())
+}
+
+fn stage_name(stage: Stage) -> &'static str {
+    match stage {
+        Stage::Staging => "preparing the boot files",
+        Stage::Erasing => "erasing the disk",
+        Stage::Partitioning => "creating the partitions",
+        Stage::Formatting => "formatting amafu-boot and amafu-data",
+        Stage::Copying => "writing the boot loader and the image",
+        Stage::Checking => "checking the boot partition against what was written",
+    }
+}
+
+fn unattended(answers: &Answers, image: &VerifiedImage) -> anyhow::Result<()> {
+    say("installing from the answer file on the stick");
+    let device = write_disk(answers, image, &mut |stage| say(stage_name(stage)))?;
+    say(&format!("Amafu {} is installed on {device}", image.image.version));
+    Ok(())
+}
+
+async fn install(media: InstallMedia) -> anyhow::Result<()> {
+    say("checking the image on the stick");
+    let image = media.verify()?;
+    say(&format!("image {} is signed and intact", image.image.version));
+    if let Some(answers) = Answers::load(&media.answers())? {
+        return tokio::task::spawn_blocking(move || unattended(&answers, &image)).await?;
+    }
+    let facts = machine::facts(&image).await;
+    let answers_path = media.answers();
+    let installer: console::Installer = Arc::new(move |answers: &Answers, report: &mut dyn FnMut(Stage)| {
+        answers.save(&answers_path)?;
+        write_disk(answers, &image, report)
+    });
+    tokio::task::spawn_blocking(move || console::run_wizard(facts, &installer)).await??;
     Ok(())
 }
 
 pub async fn run_installer() -> anyhow::Result<()> {
     let media = prepare().await?;
-    if let Err(error) = install(&media).await {
-        say(&format!("amafu installer: the installation failed: {error:#}"));
+    if let Err(error) = install(media).await {
+        say(&format!("the installation failed: {error:#}"));
         loop {
             tokio::time::sleep(Duration::from_secs(3600)).await;
         }
     }
-    say("amafu installer: restarting into the installed system");
+    say("restarting into the installed system");
     tokio::time::sleep(RESTART_DELAY).await;
     amafu_system::reboot()?;
     Ok(())
