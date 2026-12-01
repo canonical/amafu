@@ -2,9 +2,10 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use amafu_api::accounts::{new_setup_code, setup_code_sha256, setup_name};
+use amafu_api::accounts::{certificate_fingerprint, new_setup_code, setup_code_sha256, setup_name};
 use amafu_domain::kinds::account_settings::{AccountSetup, AccountSetupSpecification};
 use amafu_domain::kinds::cluster_address::{ClusterAddress, cluster_address_name};
+use amafu_domain::kinds::cluster_authority::{ClusterAuthority, cluster_authority_name};
 use amafu_domain::kinds::user::User;
 use amafu_domain::{Change, ObjectId, ObjectReference};
 use amafu_interfaces::objects::{apply, get, list};
@@ -60,11 +61,21 @@ async fn dashboard_address(store: &dyn Store) -> Option<String> {
     Some(format!("https://{}/", address.specification.address))
 }
 
+async fn authority_fingerprint(store: &dyn Store) -> Option<String> {
+    let reference = ObjectReference::of::<ClusterAuthority>(None, cluster_authority_name());
+    let authority = get::<ClusterAuthority>(store, &reference, Consistency::Stale).await.ok()??;
+    certificate_fingerprint(&authority.specification.certificate_pem)
+}
+
 async fn announce(store: &dyn Store, code: &str) {
     let place = dashboard_address(store).await.unwrap_or_else(|| String::from("the dashboard"));
     println!();
     println!("  No administrator account exists yet.");
     println!("  Open {place} and create it with the setup code  {code}");
+    if let Some(fingerprint) = authority_fingerprint(store).await {
+        println!("  The cluster's certificate authority has the SHA-256 fingerprint");
+        println!("  {fingerprint}");
+    }
     println!();
 }
 

@@ -249,6 +249,10 @@ fn public_router(state: ApiState) -> Router<ApiState> {
             }),
         )
         .route(
+            "/v1/certificate-authority",
+            get(|State(state): State<ApiState>| accounts::certificate_authority(state)),
+        )
+        .route(
             "/v1/setup",
             post(move |State(state): State<ApiState>, axum::Json(request): axum::Json<accounts::Setup>| {
                 accounts::set_up(state, Arc::clone(&setup_guard), request)

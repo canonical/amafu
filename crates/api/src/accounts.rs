@@ -7,6 +7,7 @@ use amafu_domain::kinds::account_settings::{
     AccountSettings, AccountSettingsSpecification, AccountSetup, AccountSetupSpecification,
     account_settings_name,
 };
+use amafu_domain::kinds::cluster_authority::{ClusterAuthority, cluster_authority_name};
 use amafu_domain::kinds::user::{
     User, UserPassword, UserPasswordSpecification, UserSource, UserSpecification,
 };
@@ -470,6 +471,28 @@ pub async fn set_password(
     match store_password(&state, &name, request.password).await {
         Ok(()) => (StatusCode::NO_CONTENT, ()).into_response(),
         Err(refusal) => refusal.into_response(),
+    }
+}
+
+#[must_use]
+pub fn certificate_fingerprint(certificate_pem: &str) -> Option<String> {
+    use base64::Engine;
+    let body: String = certificate_pem.lines().filter(|line| !line.starts_with("-----")).collect();
+    let der = base64::engine::general_purpose::STANDARD.decode(body.trim()).ok()?;
+    let digest = Sha256::digest(der);
+    Some(digest.iter().map(|byte| format!("{byte:02X}")).collect::<Vec<_>>().join(":"))
+}
+
+pub async fn certificate_authority(state: ApiState) -> Response {
+    let reference = ObjectReference::of::<ClusterAuthority>(None, cluster_authority_name());
+    match get::<ClusterAuthority>(state.store.as_ref(), &reference, Consistency::Stale).await {
+        Ok(Some(authority)) => (
+            [(http::header::CONTENT_TYPE, "application/x-pem-file")],
+            authority.specification.certificate_pem,
+        )
+            .into_response(),
+        Ok(None) => refused(StatusCode::NOT_FOUND, "the cluster keeps no certificate authority yet"),
+        Err(error) => unavailable(&error),
     }
 }
 

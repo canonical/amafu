@@ -59,6 +59,16 @@ then shows a one-time setup code:
 Open the dashboard, type the code, and choose the administrator's username and password. The accounts guide
 covers the rest.
 
+The console also shows the SHA-256 fingerprint of the cluster's certificate authority. To use the command line,
+fetch the certificate and check it against that fingerprint:
+
+```sh
+curl -k https://10.0.0.50:7443/v1/certificate-authority > prod-east-ca.pem
+openssl x509 -in prod-east-ca.pem -noout -fingerprint -sha256
+export AMAFU_ENDPOINT=https://10.0.0.50:7443 AMAFU_CERTIFICATE_AUTHORITY=prod-east-ca.pem
+amafu login
+```
+
 ## Adding machines
 
 A new machine joins with a join code, typed into the wizard's third step:
