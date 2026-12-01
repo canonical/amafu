@@ -1,3 +1,4 @@
+pub mod account_settings;
 pub mod audit_sink;
 pub mod block_device;
 pub mod certificate_revocation;
@@ -26,5 +27,6 @@ pub mod signing_key;
 pub mod ssh_key;
 pub mod storage_backend;
 pub mod storage_placement;
+pub mod user;
 pub mod vm;
 pub mod volume;

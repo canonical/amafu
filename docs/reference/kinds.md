@@ -29,6 +29,11 @@ Generated from the kind registry by `cargo rig reference`. Do not edit it by han
 | NetworkEndpoint | `/v1/network-endpoints` | 1 | project | nodes |
 | FloatingIp | `/v1/floating-ips` | 1 | project | members of the project |
 | ServiceAccount | `/v1/service-accounts` | 1 | project | members of the project |
+| User | `/v1/users` | 1 | cluster | admins |
+| UserPassword | `/v1/user-passwords` | 1 | cluster | admins, who can never read it back |
+| AccountSettings | `/v1/account-settings` | 1 | cluster | admins |
+| OidcClientSecret | `/v1/oidc-client-secrets` | 1 | cluster | admins, who can never read it back |
+| AccountSetup | `/v1/account-setups` | 1 | cluster | admins, who can never read it back |
 | SigningKey | `/v1/signing-keys` | 1 | cluster | admins |
 | SshKey | `/v1/ssh-keys` | 1 | project | members of the project |
 | SshKeyGroup | `/v1/ssh-key-groups` | 1 | project | members of the project |

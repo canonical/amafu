@@ -5,6 +5,7 @@ use serde_json::Value;
 
 use crate::access::{ClusterPolicy, ProjectPolicy};
 use crate::change::{Change, ChangeError, apply_change, confirm_removal};
+use crate::kinds::account_settings::{AccountSettings, AccountSetup, OidcClientSecret};
 use crate::kinds::audit_sink::AuditSink;
 use crate::kinds::block_device::BlockDevice;
 use crate::kinds::certificate_revocation::CertificateRevocation;
@@ -31,6 +32,7 @@ use crate::kinds::signing_key::SigningKey;
 use crate::kinds::ssh_key::{SshKey, SshKeyGroup};
 use crate::kinds::storage_backend::StorageBackend;
 use crate::kinds::storage_placement::{StoragePlacement, StoragePlacementShard};
+use crate::kinds::user::{User, UserPassword};
 use crate::kinds::vm::Vm;
 use crate::kinds::volume::{Volume, VolumeKeyring, VolumeSnapshot};
 use crate::name::{ObjectName, ProjectName};
@@ -112,7 +114,7 @@ impl KindDescriptor {
 }
 
 #[must_use]
-pub fn kinds() -> [KindDescriptor; 36] {
+pub fn kinds() -> [KindDescriptor; 41] {
     [
         KindDescriptor::of::<Node>(),
         KindDescriptor::of::<NodeLease>(),
@@ -139,6 +141,11 @@ pub fn kinds() -> [KindDescriptor; 36] {
         KindDescriptor::of::<NetworkEndpoint>(),
         KindDescriptor::of::<FloatingIp>(),
         KindDescriptor::of::<ServiceAccount>(),
+        KindDescriptor::of::<User>(),
+        KindDescriptor::of::<UserPassword>(),
+        KindDescriptor::of::<AccountSettings>(),
+        KindDescriptor::of::<OidcClientSecret>(),
+        KindDescriptor::of::<AccountSetup>(),
         KindDescriptor::of::<SigningKey>(),
         KindDescriptor::of::<SshKey>(),
         KindDescriptor::of::<SshKeyGroup>(),
