@@ -38,6 +38,7 @@ const ALLOWED: &[(&str, &[&str])] = &[
     ("amafu-node-inspection", &["amafu-api", "amafu-domain", "amafu-interfaces"]),
     ("amafu-audit-export", &["amafu-domain", "amafu-interfaces"]),
     ("amafu-authority", &["amafu-api", "amafu-domain"]),
+    ("amafu-install-wizard", &["amafu-domain", "amafu-installation", "amafu-network"]),
     (
         "amafu-installation",
         &[
@@ -95,6 +96,7 @@ const ALLOWED: &[(&str, &[&str])] = &[
             "amafu-domain",
             "amafu-hypervisor",
             "amafu-image-catalog",
+            "amafu-install-wizard",
             "amafu-installation",
             "amafu-interfaces",
             "amafu-juju-client",

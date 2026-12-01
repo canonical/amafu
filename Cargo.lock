@@ -414,6 +414,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "amafu-install-wizard"
+version = "0.1.0"
+dependencies = [
+ "amafu-domain",
+ "amafu-installation",
+ "amafu-network",
+]
+
+[[package]]
 name = "amafu-installation"
 version = "0.1.0"
 dependencies = [
@@ -597,6 +606,7 @@ dependencies = [
  "amafu-domain",
  "amafu-hypervisor",
  "amafu-image-catalog",
+ "amafu-install-wizard",
  "amafu-installation",
  "amafu-interfaces",
  "amafu-juju-client",
