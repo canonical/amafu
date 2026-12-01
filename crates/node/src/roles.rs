@@ -718,6 +718,9 @@ fn core_roles(
         settings,
     );
     cluster_record_roles(roles, services, settings);
+    if let Some(section) = configuration.bootstrap.clone() {
+        crate::bootstrap::bootstrap_role(roles, store(), section);
+    }
     vm_preparation_roles(roles, services, settings);
     environment_roles(roles, services, settings, configuration);
     let floating_store = store();

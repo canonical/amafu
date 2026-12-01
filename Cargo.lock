@@ -597,6 +597,7 @@ version = "0.1.0"
 dependencies = [
  "amafu-api",
  "amafu-audit-export",
+ "amafu-authority",
  "amafu-blockstore",
  "amafu-boot-slots",
  "amafu-cluster-address",

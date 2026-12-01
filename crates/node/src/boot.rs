@@ -54,6 +54,12 @@ pub fn configuration_file() -> std::path::PathBuf {
 }
 
 #[must_use]
+pub fn booted_image() -> Option<amafu_domain::node_image::NodeImage> {
+    let manifest = std::fs::read(EspLayout::new(ESP_MOUNT).manifest(booted_from())).ok()?;
+    serde_json::from_slice(&manifest).ok()
+}
+
+#[must_use]
 pub fn booted_from() -> amafu_domain::kinds::node::BootSlot {
     booted_slot(&std::fs::read_to_string(KERNEL_COMMAND_LINE).unwrap_or_default())
 }

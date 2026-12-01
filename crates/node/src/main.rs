@@ -1,4 +1,5 @@
 mod boot;
+mod bootstrap;
 mod clock;
 mod cluster_address;
 mod control;

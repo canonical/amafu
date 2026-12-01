@@ -449,6 +449,14 @@ impl NodeConfiguration {
         Self::parse(&contents)
     }
 
+    pub fn save(&self, path: &Path) -> std::io::Result<()> {
+        let text = serde_yaml_ng::to_string(self).map_err(std::io::Error::other)?;
+        let staged = path.with_extension("yaml.new");
+        std::fs::write(&staged, text)?;
+        std::fs::File::open(&staged)?.sync_all()?;
+        std::fs::rename(staged, path)
+    }
+
     #[must_use]
     pub fn has_role(&self, role: NodeRole) -> bool {
         self.node.roles.contains(&role)

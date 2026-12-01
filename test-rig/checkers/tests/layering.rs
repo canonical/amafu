@@ -86,6 +86,7 @@ const ALLOWED: &[(&str, &[&str])] = &[
         "amafu-node",
         &[
             "amafu-api",
+            "amafu-authority",
             "amafu-audit-export",
             "amafu-blockstore",
             "amafu-boot-slots",

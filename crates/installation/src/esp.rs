@@ -30,7 +30,6 @@ pub fn stage(
     std::fs::copy(shipped, layout.boot_loader_configuration())?;
     std::fs::create_dir_all(layout.shared_directory())?;
     std::fs::write(layout.environment(), GrubEnvironment::default().render())?;
-    let text = serde_yaml_ng::to_string(configuration).map_err(std::io::Error::other)?;
-    std::fs::write(layout.node_configuration(), text)?;
+    configuration.save(&layout.node_configuration())?;
     Ok(files)
 }
