@@ -673,7 +673,7 @@ fn first_start_roles(
         crate::bootstrap::bootstrap_role(roles, Arc::clone(&services.store), section);
     }
     crate::account_setup::setup_code_role(roles, Arc::clone(&services.store), configuration);
-    if amafu_system::is_process_one() {
+    if std::io::IsTerminal::is_terminal(&std::io::stdin()) {
         crate::account_setup::recovery_role(roles, Arc::clone(&services.store));
         crate::joining::console_codes_role(
             roles,
