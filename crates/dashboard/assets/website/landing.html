@@ -33,7 +33,7 @@
   <div class="row">
     <div class="col-6 landing-hero__text">
       <h1>Your own cloud on your own servers.</h1>
-      <p class="landing-lead">Run VMs and containers on machines that each run Linux and one program.</p>
+      <p class="landing-lead">Run VMs and containers on your own machines, with almost nothing on them to maintain.</p>
       <p class="amafu-actions">
         <a class="p-button--positive" href="#install">Install</a>
         <a class="p-button" href="/docs">Documentation</a>
@@ -52,7 +52,7 @@
       <div class="landing-path">
         <p class="landing-path__tag">For large clouds</p>
         <h3>With MAAS</h3>
-        <p>MAAS deploys the machines. One command installs the cluster.</p>
+        <p>Describe your machines in a file. Amafu deploys them through MAAS and picks up where it left off if something fails.</p>
         <svg class="landing-path__visual" viewBox="0 0 340 150" role="img" aria-labelledby="maas-title">
         <title id="maas-title">amafu install asks MAAS to deploy every machine of the cluster</title>
         <rect x="6" y="58" width="104" height="34" rx="3" fill="#262626"/>
@@ -62,7 +62,7 @@
         <text x="166" y="79" text-anchor="middle">MAAS</text>
         <line x1="200" y1="75" x2="220" y2="75" stroke="#777" stroke-width="1.5" marker-end="url(#arrow)"/>
         <rect x="226" y="38" width="26" height="26" rx="3" fill="#ffffff" stroke="#e95420"/><rect x="260" y="38" width="26" height="26" rx="3" fill="#ffffff" stroke="#e95420"/><rect x="294" y="38" width="26" height="26" rx="3" fill="#ffffff" stroke="#e95420"/><rect x="226" y="72" width="26" height="26" rx="3" fill="#ffffff" stroke="#e95420"/><rect x="260" y="72" width="26" height="26" rx="3" fill="#ffffff" stroke="#e95420"/><rect x="294" y="72" width="26" height="26" rx="3" fill="#ffffff" stroke="#e95420"/><rect x="226" y="106" width="26" height="26" rx="3" fill="#ffffff" stroke="#e95420"/><rect x="260" y="106" width="26" height="26" rx="3" fill="#ffffff" stroke="#e95420"/><rect x="294" y="106" width="26" height="26" rx="3" fill="#ffffff" stroke="#e95420"/>
-        <text x="277" y="146" text-anchor="middle" class="landing-small">any number of machines</text>
+        <text x="277" y="146" text-anchor="middle" class="landing-small">your machines</text>
         <defs><marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L8 4 L0 8 z" fill="#777"/></marker></defs>
       </svg>
         <pre class="landing-path__code"><code>sudo snap install amafu
@@ -75,7 +75,7 @@ amafu install \
       <div class="landing-path">
         <p class="landing-path__tag">For testing on any machine</p>
         <h3>From a USB stick</h3>
-        <p>Boot the stick and answer seven questions. Add machines with the join code the first one shows.</p>
+        <p>The installer checks the hardware, network and disk before it writes anything. Other machines join with a code shown on the first one.</p>
         <img class="landing-path__visual landing-path__screen" src="/shots/installer-tour.gif" alt="The installer's screens, from the checks to the first start" />
         <p class="u-text--muted" id="latest-release">&nbsp;</p>
         <p class="amafu-actions">
@@ -91,8 +91,8 @@ amafu install \
   <div class="row"><h2 class="col-12">Less on every machine</h2></div>
   <div class="row">
     <div class="col-5 landing-compare__text">
-      <p>A usual host runs a full OS and a stack of services to keep in sync.</p>
-      <p>An Amafu machine runs the kernel and one program, from a signed image.</p>
+      <p>A usual host is a full OS plus a stack of services you keep in sync by hand or with more tooling.</p>
+      <p>An Amafu machine boots a signed image with the kernel and Amafu. Nothing else to patch.</p>
     </div>
     <div class="col-7 landing-diagrams">
       <figure>
@@ -108,7 +108,7 @@ amafu install \
           <text class="landing-diagram__caption" x="150" y="22" text-anchor="middle">An Amafu machine</text>
           <rect x="20" y="40" width="260" height="154" rx="3" fill="#fdeee8" stroke="#e95420"/>
           <text x="150" y="104" text-anchor="middle" class="landing-diagram__strong">amafu</text>
-          <text x="150" y="128" text-anchor="middle">one program for VMs, containers,</text>
+          <text x="150" y="128" text-anchor="middle">runs the VMs, containers,</text>
           <text x="150" y="146" text-anchor="middle">network and storage</text>
           <rect x="20" y="200" width="260" height="34" rx="3" fill="#f3f3f3" stroke="#cfcfcf"/>
           <text x="150" y="222" text-anchor="middle">Linux kernel</text>
@@ -127,19 +127,19 @@ amafu install \
   <div class="row landing-reasons">
     <div class="col-3">
       <h3 class="p-heading--5">Upgrades you can undo</h3>
-      <p>A machine that fails to start a new image goes back to the old one.</p>
+      <p>If a new image doesn't boot cleanly, the machine goes back to the previous one.</p>
     </div>
     <div class="col-3">
       <h3 class="p-heading--5">Machines can fail</h3>
-      <p>VMs restart on other machines. Storage keeps a copy per zone.</p>
+      <p>VMs restart elsewhere, and storage keeps a copy in every zone.</p>
     </div>
     <div class="col-3">
       <h3 class="p-heading--5">Your sign-in</h3>
-      <p>Local accounts or single sign-on.</p>
+      <p>Local accounts or your company's single sign-on.</p>
     </div>
     <div class="col-3">
       <h3 class="p-heading--5">Kubernetes and Juju</h3>
-      <p>Ask for a cluster. Amafu builds it from VMs.</p>
+      <p>Ask for a cluster and Amafu builds and runs it on VMs.</p>
     </div>
   </div>
 </section>
