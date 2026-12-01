@@ -51,7 +51,8 @@ partition_mebibytes=$(( content_bytes / mebibyte + 128 ))
 image_mebibytes=$(( partition_mebibytes + 2 ))
 rm -f "${output}"
 truncate --size "${image_mebibytes}M" "${output}"
-sgdisk --quiet --new=1:1MiB:+${partition_mebibytes}MiB --typecode=1:ef00 --change-name=1:"${partition_name}" "${output}"
+sgdisk --new=1:2048:+${partition_mebibytes}M --typecode=1:ef00 --change-name=1:"${partition_name}" "${output}" >/dev/null
+sgdisk --info=1 "${output}" | grep -q "'${partition_name}'" || { echo "the stick image has no ${partition_name} partition" >&2; exit 1; }
 partition="${output}@@${mebibyte}"
 mformat -i "${partition}" -F -v "${volume_label}" -T $(( partition_mebibytes * 2048 )) -h 64 -s 32 ::
 for entry in "${stick}"/*; do
