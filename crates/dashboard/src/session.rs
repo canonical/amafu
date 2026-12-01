@@ -4,6 +4,7 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use ring::aead::{AES_256_GCM, Aad, LessSafeKey, NONCE_LEN, Nonce, UnboundKey};
 use ring::rand::{SecureRandom, SystemRandom};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 
@@ -52,9 +53,21 @@ impl SessionKey {
     }
 
     pub fn seal(&self, session: &Session) -> Result<String, SessionError> {
+        self.seal_value(session)
+    }
+
+    pub fn open(&self, cookie: &str, now: OffsetDateTime) -> Result<Session, SessionError> {
+        let session: Session = self.open_value(cookie)?;
+        if session.expires_at <= now {
+            return Err(SessionError::Expired);
+        }
+        Ok(session)
+    }
+
+    pub fn seal_value(&self, value: &impl Serialize) -> Result<String, SessionError> {
         let mut nonce = [0_u8; NONCE_LEN];
         self.random.fill(&mut nonce).map_err(|_| SessionError::Sealing)?;
-        let mut sealed = serde_json::to_vec(session).map_err(|_| SessionError::Sealing)?;
+        let mut sealed = serde_json::to_vec(value).map_err(|_| SessionError::Sealing)?;
         self.key
             .seal_in_place_append_tag(
                 Nonce::assume_unique_for_key(nonce),
@@ -65,7 +78,7 @@ impl SessionKey {
         Ok(URL_SAFE_NO_PAD.encode([nonce.as_slice(), &sealed].concat()))
     }
 
-    pub fn open(&self, cookie: &str, now: OffsetDateTime) -> Result<Session, SessionError> {
+    pub fn open_value<T: DeserializeOwned>(&self, cookie: &str) -> Result<T, SessionError> {
         let bytes = URL_SAFE_NO_PAD.decode(cookie).map_err(|_| SessionError::Forged)?;
         if bytes.len() <= NONCE_LEN {
             return Err(SessionError::Forged);
@@ -77,11 +90,7 @@ impl SessionKey {
             .key
             .open_in_place(nonce, Aad::from(ASSOCIATED_DATA), &mut sealed)
             .map_err(|_| SessionError::Forged)?;
-        let session: Session = serde_json::from_slice(opened).map_err(|_| SessionError::Forged)?;
-        if session.expires_at <= now {
-            return Err(SessionError::Expired);
-        }
-        Ok(session)
+        serde_json::from_slice(opened).map_err(|_| SessionError::Forged)
     }
 }
 

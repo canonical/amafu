@@ -1,4 +1,5 @@
-import { ApplicationLayout, Button, Icon, Spinner } from "@canonical/react-components";
+import { ApplicationLayout, Button, Icon, Notification, Spinner } from "@canonical/react-components";
+import { useEffect, useState } from "react";
 import { NavLink, Route, Routes } from "react-router";
 
 import Accounts from "./pages/Accounts";
@@ -56,9 +57,30 @@ function SessionFooter() {
   );
 }
 
+const FALLBACK_POLL_MILLISECONDS = 60_000;
+
+function useFallback(isSignedIn: boolean): boolean {
+  const [isFallback, setFallback] = useState(false);
+  useEffect(() => {
+    if (!isSignedIn) {
+      return undefined;
+    }
+    const check = () =>
+      fetch("/session/options", { credentials: "same-origin" })
+        .then((response) => (response.ok ? response.json() : { fallback: false }))
+        .then((options: { fallback?: boolean }) => setFallback(Boolean(options.fallback)))
+        .catch(() => setFallback(false));
+    void check();
+    const timer = window.setInterval(() => void check(), FALLBACK_POLL_MILLISECONDS);
+    return () => window.clearInterval(timer);
+  }, [isSignedIn]);
+  return isFallback;
+}
+
 export default function Application() {
   useSystemTheme();
   const session = useSession();
+  const isFallback = useFallback(session.phase === "signed-in");
   if (session.phase === "checking") {
     return <Spinner className="u-align--center" text="Connecting…" />;
   }
@@ -88,6 +110,11 @@ export default function Application() {
         { items: [<SessionFooter key="session" />] },
       ]}
     >
+      {isFallback && (
+        <Notification severity="caution" title="The identity provider is unreachable">
+          Local administrators are let in until it answers again for a minute. Every sign-in is recorded in the audit log.
+        </Notification>
+      )}
       <Routes>
         {[...PAGES, SETTINGS].map(({ path, page }) => (
           <Route key={path} path={path} element={page} />

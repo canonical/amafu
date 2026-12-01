@@ -130,7 +130,7 @@ fn session_cookie(value: &str, max_age: Duration) -> String {
     )
 }
 
-fn cookie_value<'headers>(headers: &'headers HeaderMap, name: &str) -> Option<&'headers str> {
+pub(crate) fn cookie_value<'headers>(headers: &'headers HeaderMap, name: &str) -> Option<&'headers str> {
     headers
         .get_all(COOKIE)
         .iter()
@@ -279,6 +279,8 @@ pub fn dashboard_router(state: DashboardState) -> axum::Router {
         .route("/session/password", post(crate::accounts::sign_in_with_password))
         .route("/session/setup", post(crate::accounts::set_up))
         .route("/session/options", get(crate::accounts::options))
+        .route("/session/oidc/start", get(crate::accounts::start_oidc))
+        .route("/session/oidc/callback", get(crate::accounts::finish_oidc))
         .route("/api/{*path}", any(proxy))
         .route("/events", get(crate::events::changes))
         .fallback(page)

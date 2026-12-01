@@ -182,6 +182,51 @@ function SignInPanel({ current, onClose }: { current?: AccountSettings; onClose:
   );
 }
 
+interface ProviderCheck {
+  check: string;
+  passed: boolean;
+  detail?: string | null;
+}
+
+function ProviderCheckPanel({ onClose }: { onClose: () => void }) {
+  const [checks, setChecks] = useState<ProviderCheck[] | null>(null);
+  const { isBusy, problem, submit } = useSubmission();
+  const run = () =>
+    submit(async () => {
+      const answer = await call<{ checks: ProviderCheck[] }>("GET", "/api/v1/sign-in/oidc/check");
+      setChecks(answer.checks);
+    });
+  return (
+    <Panel
+      title="Check the identity provider"
+      onClose={onClose}
+      problem={problem}
+      onSubmit={() => void run()}
+      footer={<SubmitFooter label="Check" isBusy={isBusy} onCancel={onClose} />}
+    >
+      <p className="u-text--muted">Reads the provider's discovery document and signing keys, as a sign-in would.</p>
+      {checks && (
+        <MainTable
+          headers={[{ content: "Check" }, { content: "Result" }]}
+          rows={checks.map((check) => ({
+            key: check.check,
+            columns: [
+              { content: check.check },
+              {
+                content: check.passed ? (
+                  <Status phase="running" label="Passed" />
+                ) : (
+                  <Status phase="failed" label="Failed" detail={check.detail ?? undefined} />
+                ),
+              },
+            ],
+          }))}
+        />
+      )}
+    </Panel>
+  );
+}
+
 function formatTime(time?: string): string {
   return time ? new Date(time).toLocaleString() : "never";
 }
@@ -244,9 +289,16 @@ export default function Accounts() {
       />
       <div className="section-header">
         <h2 className="p-heading--4 u-no-margin--bottom">Sign-in</h2>
-        <Button className="u-no-margin--bottom" onClick={() => panel.open("sign-in")}>
-          Change
-        </Button>
+        <div>
+          {specification?.oidc && (
+            <Button className="u-no-margin--bottom" onClick={() => panel.open("check")}>
+              Check provider
+            </Button>
+          )}
+          <Button className="u-no-margin--bottom" onClick={() => panel.open("sign-in")}>
+            Change
+          </Button>
+        </div>
       </div>
       <MainTable
         responsive
@@ -259,6 +311,7 @@ export default function Accounts() {
       {panel.panel === "create" && <AddUserPanel onClose={panel.close} />}
       {panel.panel === "edit" && editing && <EditUserPanel user={editing} onClose={panel.close} />}
       {panel.panel === "sign-in" && <SignInPanel current={current} onClose={panel.close} />}
+      {panel.panel === "check" && <ProviderCheckPanel onClose={panel.close} />}
       {panel.panel === "delete" && panel.subject && <DeleteConfirmation scope={USERS} name={panel.subject} noun="user" onClose={panel.close} />}
     </div>
   );

@@ -134,9 +134,25 @@ function Frame({ children }: { children: ReactNode }) {
   );
 }
 
+function returnedProblem(): string | null {
+  return new URLSearchParams(window.location.search).get("sign-in-error");
+}
+
+function ProviderSignIn({ issuer }: { issuer: string }) {
+  return (
+    <div className="sign-in__provider">
+      <a className="p-button--positive" href="/session/oidc/start">
+        Sign in with your organisation
+      </a>
+      <p className="u-text--muted">Through {new URL(issuer).host}.</p>
+    </div>
+  );
+}
+
 export default function SignIn() {
   const [options, setOptions] = useState<SignInOptions | null>(null);
   const [mode, setMode] = useState<Mode>("password");
+  const providerProblem = returnedProblem();
 
   useEffect(() => {
     call<SignInOptions>("GET", "/session/options")
@@ -162,6 +178,8 @@ export default function SignIn() {
   return (
     <Frame>
       <h1 className="p-heading--3">Sign in to Amafu</h1>
+      <Problem problem={providerProblem} title="Not signed in" />
+      {options.oidc_issuer && !options.fallback && <ProviderSignIn issuer={options.oidc_issuer} />}
       {showsPassword ? <PasswordSignIn options={options} /> : <TokenSignIn />}
       {options.local && (
         <Button appearance="link" onClick={() => setMode(showsPassword ? "token" : "password")}>
