@@ -400,12 +400,11 @@ impl Wizard {
             return vec![styled("Some answers are missing; go back with Esc.", Style::Bad)];
         };
         let disk = self.facts.disks.iter().find(|disk| disk.name == answers.disk.device);
-        let disk_text =
-            disk.map_or_else(String::new, |disk| format!("{}  {}", human_size(disk.size_bytes), disk.model));
+        let disk_text = disk.map_or_else(String::new, |disk| human_size(disk.size_bytes));
         let disk_use = match answers.disk.disk_use() {
             DiskUse::Whole => String::from("all of it"),
             DiskUse::Split { data_gibibytes } => {
-                format!("{data_gibibytes} GiB for Amafu, the rest for storage")
+                format!("{data_gibibytes} GiB for Amafu, rest for storage")
             }
         };
         let cluster = match &answers.cluster {
@@ -643,7 +642,10 @@ impl Wizard {
         }
         let outcome = self.forms.get_mut(&self.screen).map_or(Outcome::Stay, |form| form.handle(key));
         match outcome {
-            Outcome::Stay => Request::Nothing,
+            Outcome::Stay => {
+                self.message = None;
+                Request::Nothing
+            }
             Outcome::Back => {
                 self.back();
                 Request::Nothing
