@@ -21,6 +21,7 @@ const CLUSTER_WIDE_KINDS: &[&str] = &[
 ];
 
 pub const SUBSCRIBED_KINDS: &[&str] = &[
+    "ClusterVersion",
     "Image",
     "StorageBackend",
     "Network",
