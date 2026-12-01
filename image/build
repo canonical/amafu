@@ -26,6 +26,7 @@ case "${variant}" in
     *) usage ;;
 esac
 
+readonly target_directory="${CARGO_TARGET_DIR:-${repository}/target}"
 readonly output="${image_directory}/output/${variant}"
 readonly cache="${image_directory}/output/cache"
 readonly staging="${image_directory}/output/staging-${variant}"
@@ -35,10 +36,10 @@ binary="${2:-}"
 build_binaries() {
     if [[ -z "${binary}" ]]; then
         cargo build --manifest-path "${repository}/Cargo.toml" --release -p amafu-node "${cargo_features[@]}"
-        binary="${repository}/target/release/amafu-node"
+        binary="${target_directory}/release/amafu-node"
     fi
     cargo build --manifest-path "${repository}/Cargo.toml" --release -p amafu-guest-agent
-    guest_agent="${repository}/target/release/amafu-guest-agent"
+    guest_agent="${target_directory}/release/amafu-guest-agent"
 }
 
 check_node_tools() {
