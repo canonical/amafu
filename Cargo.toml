@@ -24,6 +24,7 @@ amafu-installer = { path = "crates/installer" }
 amafu-authority = { path = "crates/authority" }
 amafu-installation = { path = "crates/installation" }
 amafu-install-wizard = { path = "crates/install-wizard" }
+amafu-joining = { path = "crates/joining" }
 amafu-token-issuer = { path = "crates/token-issuer" }
 amafu-ssh-key-pair = { path = "crates/ssh-key-pair" }
 amafu-client-tls = { path = "crates/client-tls" }
@@ -91,6 +92,7 @@ serde_yaml_ng = "0.10.0"
 sha2 = "0.10"
 subtle = "2.6.1"
 argon2 = "0.5.3"
+spake2 = "0.4.0"
 tempfile = "3.27.0"
 thiserror = "2.0.21"
 toml = "1.1.8"

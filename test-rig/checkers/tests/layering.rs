@@ -30,6 +30,7 @@ const ALLOWED: &[(&str, &[&str])] = &[
     ("amafu-storage", &["amafu-domain", "amafu-interfaces", "amafu-system"]),
     ("amafu-guest-agent", &["amafu-domain", "amafu-interfaces", "amafu-network", "amafu-system"]),
     ("amafu-system", &[]),
+    ("amafu-joining", &[]),
     ("amafu-api", &["amafu-domain", "amafu-interfaces", "amafu-token-issuer"]),
     ("amafu-boot-slots", &["amafu-domain", "amafu-interfaces"]),
     ("amafu-cluster-address", &["amafu-domain"]),
