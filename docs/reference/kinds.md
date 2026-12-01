@@ -16,6 +16,7 @@ Generated from the kind registry by `cargo rig reference`. Do not edit it by han
 | ClusterVersion | `/v1/cluster-versions` | 1 | cluster | admins |
 | ClusterAddress | `/v1/cluster-addresses` | 1 | cluster | operators |
 | ClusterAddressCertificate | `/v1/cluster-address-certificates` | 1 | cluster | admins, who can never read it back |
+| ClusterAuthority | `/v1/cluster-authorities` | 1 | cluster | admins, who can never read it back |
 | DashboardSessionKey | `/v1/dashboard-session-keys` | 1 | cluster | admins, who can never read it back |
 | AuditSink | `/v1/audit-sinks` | 1 | cluster | admins |
 | Operation | `/v1/operations` | 1 | cluster | operators |

@@ -2,6 +2,7 @@ pub mod audit_sink;
 pub mod block_device;
 pub mod certificate_revocation;
 pub mod cluster_address;
+pub mod cluster_authority;
 pub mod cluster_version;
 pub mod environment;
 pub mod environment_secret;

@@ -9,6 +9,7 @@ use crate::kinds::audit_sink::AuditSink;
 use crate::kinds::block_device::BlockDevice;
 use crate::kinds::certificate_revocation::CertificateRevocation;
 use crate::kinds::cluster_address::{ClusterAddress, ClusterAddressCertificate, DashboardSessionKey};
+use crate::kinds::cluster_authority::ClusterAuthority;
 use crate::kinds::cluster_version::ClusterVersion;
 use crate::kinds::environment_secret::EnvironmentSecret;
 use crate::kinds::environment_settings::EnvironmentSettings;
@@ -111,7 +112,7 @@ impl KindDescriptor {
 }
 
 #[must_use]
-pub fn kinds() -> [KindDescriptor; 35] {
+pub fn kinds() -> [KindDescriptor; 36] {
     [
         KindDescriptor::of::<Node>(),
         KindDescriptor::of::<NodeLease>(),
@@ -125,6 +126,7 @@ pub fn kinds() -> [KindDescriptor; 35] {
         KindDescriptor::of::<ClusterVersion>(),
         KindDescriptor::of::<ClusterAddress>(),
         KindDescriptor::of::<ClusterAddressCertificate>(),
+        KindDescriptor::of::<ClusterAuthority>(),
         KindDescriptor::of::<DashboardSessionKey>(),
         KindDescriptor::of::<AuditSink>(),
         KindDescriptor::of::<Operation>(),
