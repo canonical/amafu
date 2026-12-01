@@ -129,10 +129,20 @@ async fn bring_up_index(handle: &Handle, index: u32) -> Result<(), UnderlayError
     Ok(handle.link().set(LinkUnspec::new_with_index(index).up().build()).execute().await?)
 }
 
+fn mac_of(bytes: &[u8]) -> Option<MacAddress> {
+    <[u8; 6]>::try_from(bytes).ok().map(MacAddress::new)
+}
+
 fn hardware_address(link: &LinkMessage) -> Option<MacAddress> {
-    link.attributes.iter().find_map(|attribute| match attribute {
-        LinkAttribute::Address(bytes) => <[u8; 6]>::try_from(bytes.as_slice()).ok().map(MacAddress::new),
+    let permanent = link.attributes.iter().find_map(|attribute| match attribute {
+        LinkAttribute::PermAddress(bytes) => mac_of(bytes),
         _ => None,
+    });
+    permanent.or_else(|| {
+        link.attributes.iter().find_map(|attribute| match attribute {
+            LinkAttribute::Address(bytes) => mac_of(bytes),
+            _ => None,
+        })
     })
 }
 
