@@ -257,9 +257,10 @@ async fn bond_up(handle: &Handle, bond: &BondConfiguration, mtu: Option<u32>) ->
                 .ok_or(UnderlayError::MissingAddress(*mac))
         })
         .collect::<Result<Vec<u32>, UnderlayError>>()?;
-    if index_of(&existing, BOND_NAME).is_none() {
-        ignore_existing(create_bond(handle, bond).await)?;
+    if let Some(stale) = index_of(&existing, BOND_NAME) {
+        handle.link().del(stale).execute().await?;
     }
+    create_bond(handle, bond).await?;
     let index = index_of(&links(handle).await?, BOND_NAME)
         .ok_or_else(|| UnderlayError::MissingInterface(BOND_NAME.to_owned()))?;
     for member in members {
