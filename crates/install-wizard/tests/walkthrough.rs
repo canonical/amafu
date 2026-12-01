@@ -1,7 +1,7 @@
 use amafu_install_wizard::facts::{DiskFact, InterfaceFact, MachineFacts};
 use amafu_install_wizard::keys::Key;
 use amafu_install_wizard::render::{HEIGHT, WIDTH};
-use amafu_install_wizard::{Request, Screen, Wizard};
+use amafu_install_wizard::{CheckOutcome, NetworkCheck, Request, Screen, Wizard};
 use amafu_installation::answers::ClusterAnswer;
 use amafu_installation::layout::{DiskUse, GIBIBYTE};
 
@@ -34,18 +34,36 @@ fn facts() -> MachineFacts {
                 is_installer: false,
             },
         ],
-        interfaces: vec![InterfaceFact {
-            name: String::from("eno1"),
-            has_link: true,
-            speed_megabits: Some(10_000),
-            mac: String::from("3c:ec:ef:00:00:01"),
-        }],
+        interfaces: vec![
+            InterfaceFact {
+                name: String::from("eno1"),
+                has_link: true,
+                speed_megabits: Some(10_000),
+                mac: String::from("3c:ec:ef:00:00:01"),
+            },
+            InterfaceFact {
+                name: String::from("eno2"),
+                has_link: true,
+                speed_megabits: Some(10_000),
+                mac: String::from("3c:ec:ef:00:00:02"),
+            },
+        ],
     }
 }
 
 fn typing(wizard: &mut Wizard, text: &str) {
     for character in text.chars() {
         assert_eq!(wizard.handle(Key::Character(character)), Request::Nothing);
+    }
+}
+
+fn passed(label: &str) -> NetworkCheck {
+    NetworkCheck { label: label.to_owned(), outcome: CheckOutcome::Passed }
+}
+
+fn to_address(wizard: &mut Wizard) {
+    for _ in 0..3 {
+        wizard.handle(Key::Tab);
     }
 }
 
@@ -71,13 +89,18 @@ fn creating_a_cluster_on_a_split_disk_asks_every_question_once_and_asks_to_type_
     typing(&mut wizard, "10.0.0.50/24");
     wizard.handle(Key::Enter);
     assert_eq!(wizard.screen(), Screen::Network);
-    wizard.handle(Key::Tab);
+    to_address(&mut wizard);
     typing(&mut wizard, "10.0.0.11/24");
     wizard.handle(Key::Tab);
     typing(&mut wizard, "10.0.0.1");
     wizard.handle(Key::Tab);
     typing(&mut wizard, "10.0.0.2");
-    wizard.handle(Key::Enter);
+    let Request::CheckNetwork { network, cluster_address } = wizard.handle(Key::Enter) else {
+        panic!("the network was not sent for checking");
+    };
+    assert_eq!(network.interface.as_deref(), Some("eno1"));
+    assert_eq!(cluster_address, Some("10.0.0.50".parse().unwrap()));
+    assert_eq!(wizard.network_checked(vec![passed("10.0.0.11 is free")]), Request::Nothing);
     assert_eq!(wizard.screen(), Screen::Disk);
     assert_frame_fits(&wizard);
     wizard.handle(Key::Tab);
@@ -136,12 +159,51 @@ fn a_join_code_is_checked_after_the_network_is_set() {
     assert_eq!(wizard.screen(), Screen::JoinCode);
     typing(&mut wizard, "r7qk-m2tx-d9hf");
     wizard.handle(Key::Enter);
-    wizard.handle(Key::Tab);
+    to_address(&mut wizard);
     typing(&mut wizard, "10.0.0.21/24");
-    let request = wizard.handle(Key::Enter);
+    assert!(matches!(wizard.handle(Key::Enter), Request::CheckNetwork { cluster_address: None, .. }));
+    let request = wizard.network_checked(vec![passed("10.0.0.21 is free")]);
     assert!(matches!(request, Request::CheckInvitation { ref code, .. } if code == "R7QK-M2TX-D9HF"));
     assert_eq!(wizard.screen(), Screen::Invitation);
     wizard.invitation_checked(Err(String::from("The code is wrong or has expired.")));
     assert_eq!(wizard.screen(), Screen::JoinCode);
     assert!(wizard.frame().plain_text().contains("wrong or has expired"));
+}
+
+#[test]
+fn two_picked_interfaces_make_a_bond_and_a_failed_check_keeps_the_operator_on_the_network() {
+    let mut wizard = Wizard::new(facts());
+    wizard.handle(Key::Enter);
+    wizard.handle(Key::Enter);
+    typing(&mut wizard, "lab");
+    wizard.handle(Key::Enter);
+    wizard.handle(Key::Down);
+    wizard.handle(Key::Character(' '));
+    wizard.handle(Key::Tab);
+    wizard.handle(Key::Right);
+    wizard.handle(Key::Tab);
+    typing(&mut wizard, "120");
+    wizard.handle(Key::Tab);
+    typing(&mut wizard, "10.0.120.11/24");
+    let Request::CheckNetwork { network, .. } = wizard.handle(Key::Enter) else {
+        panic!("the network was not sent for checking");
+    };
+    assert_eq!(network.interface_name(), "bond0.120");
+    assert_eq!(network.bond.as_ref().unwrap().mode, amafu_network::BondMode::Lacp);
+    let taken = NetworkCheck {
+        label: String::from("10.0.120.11 is free"),
+        outcome: CheckOutcome::Failed(String::from("3c:ec:ef:00:00:09 answers for it")),
+    };
+    assert_eq!(wizard.network_checked(vec![taken]), Request::Nothing);
+    assert_eq!(wizard.screen(), Screen::Network);
+    assert!(wizard.frame().plain_text().contains("answers for it"));
+    let gateway = NetworkCheck {
+        label: String::from("the gateway answers"),
+        outcome: CheckOutcome::Warning(String::from("no answer from 10.0.120.1")),
+    };
+    assert!(matches!(wizard.handle(Key::Enter), Request::CheckNetwork { .. }));
+    assert_eq!(wizard.network_checked(vec![gateway]), Request::Nothing);
+    assert_eq!(wizard.screen(), Screen::Network);
+    assert_eq!(wizard.handle(Key::Enter), Request::Nothing);
+    assert_eq!(wizard.screen(), Screen::Disk);
 }

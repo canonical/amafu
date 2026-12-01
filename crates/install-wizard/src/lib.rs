@@ -7,6 +7,7 @@ pub mod style;
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::Ipv4Addr;
 
+use amafu_domain::MacAddress;
 use amafu_domain::kinds::node::NodeRole;
 use amafu_domain::{NodeName, ZoneName};
 use amafu_installation::Stage;
@@ -14,9 +15,10 @@ use amafu_installation::answers::{
     ANSWERS_VERSION, Answers, ClusterAnswer, DiskAnswer, NetworkAnswer, NodeAnswer,
 };
 use amafu_installation::layout::{DiskLayout, DiskUse};
-use amafu_network::StaticAddress;
+use amafu_network::links::is_valid_vlan;
+use amafu_network::{BondConfiguration, BondMode, HashPolicy, LacpRate, StaticAddress};
 
-use crate::facts::{MachineFacts, human_size};
+use crate::facts::{InterfaceFact, MachineFacts, human_size};
 use crate::form::{ChoiceOption, Element, Field, Form, Outcome};
 use crate::keys::Key;
 use crate::render::Frame;
@@ -52,16 +54,38 @@ pub struct Invitation {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Request {
     Nothing,
+    CheckNetwork { network: NetworkAnswer, cluster_address: Option<Ipv4Addr> },
     CheckInvitation { code: String, address: Option<Ipv4Addr>, network: NetworkAnswer },
     Install(Box<Answers>),
     Restart,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CheckOutcome {
+    Passed,
+    Warning(String),
+    Failed(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NetworkCheck {
+    pub label: String,
+    pub outcome: CheckOutcome,
+}
+
+const BOND_MODES: [(BondMode, &str); 3] = [
+    (BondMode::ActiveBackup, "active-backup"),
+    (BondMode::Lacp, "802.3ad (LACP, needs switch set-up)"),
+    (BondMode::BalanceXor, "balance-xor"),
+];
 
 #[derive(Debug, Clone, Default)]
 struct Draft {
     creates: bool,
     cluster: Option<ClusterAnswer>,
     network: Option<NetworkAnswer>,
+    accepted_network: Option<NetworkAnswer>,
+    network_checks: Vec<NetworkCheck>,
     invitation: Option<Invitation>,
     disk: Option<DiskAnswer>,
     node: Option<NodeAnswer>,
@@ -270,7 +294,7 @@ impl Wizard {
 
     fn network(&self) -> Vec<Element> {
         let interfaces = &self.facts.interfaces;
-        let selected = interfaces.iter().position(|interface| interface.has_link).unwrap_or(0);
+        let first_linked = interfaces.iter().position(|interface| interface.has_link).unwrap_or(0);
         let options = interfaces
             .iter()
             .map(|interface| {
@@ -281,12 +305,24 @@ impl Wizard {
                 option(format!("{:<10} {link:<12} {speed:<9} {}", interface.name, interface.mac), true)
             })
             .collect();
+        let picked = (0..interfaces.len()).map(|index| index == first_linked).collect();
         vec![
-            line("Choose the interface on the nodes' network."),
-            blank(),
+            line("Pick the interface on the nodes' network; pick two or more to bond them."),
             styled("      INTERFACE  LINK         SPEED     MAC", Style::Dim),
-            Element::Field { id: "interface", field: Field::Choice { options, selected } },
+            Element::Field {
+                id: "interfaces",
+                field: Field::Picks { options, picked, cursor: first_linked },
+            },
             blank(),
+            Element::Field {
+                id: "mode",
+                field: Field::Cycle {
+                    label: String::from("Bond mode"),
+                    options: BOND_MODES.iter().map(|(_, label)| (*label).to_owned()).collect(),
+                    selected: 0,
+                },
+            },
+            text_field("vlan", "VLAN ID", "", 4, "optional, 1 to 4094"),
             text_field("address", "Address", "", 20, "such as 10.0.0.11/24"),
             text_field("gateway", "Gateway", "", 20, ""),
             text_field("resolvers", "DNS servers", "", 20, "separated by commas"),
@@ -337,7 +373,7 @@ impl Wizard {
             .collect();
         let is_alone = self.facts.installable_disks().len() == 1;
         let splits_by_default = !self.draft.creates && is_alone;
-        vec![
+        let mut elements = vec![
             Element::Line(
                 Line::plain("Choose the disk Amafu starts from. ").then("It is erased.", Style::Bold),
             ),
@@ -363,7 +399,15 @@ impl Wizard {
                 6,
                 "GiB when split, at least 64",
             ),
-        ]
+        ];
+        if self.draft.creates {
+            elements.push(blank());
+            elements.push(styled(
+                "This machine is a core member: storage traffic on its disk slows the cluster store.",
+                Style::Warning,
+            ));
+        }
+        elements
     }
 
     fn machine() -> Vec<Element> {
@@ -428,8 +472,13 @@ impl Wizard {
             blank(),
             line(format!("  Cluster    {cluster}")),
             line(format!(
-                "  Network    {}  {}{}",
-                network.interface,
+                "  Network    {}{}  {}{}",
+                network.interface_name(),
+                network.bond.as_ref().map_or_else(String::new, |bond| format!(
+                    " ({} of {})",
+                    bond.mode.label(),
+                    bond.members.len()
+                )),
                 network.address,
                 network.gateway.map_or_else(String::new, |gateway| format!("  gateway {gateway}"))
             )),
@@ -560,8 +609,39 @@ impl Wizard {
         Ok(Request::Nothing)
     }
 
-    fn accept_network(&mut self, form: &Form) -> Result<Request, String> {
-        let interface = self.facts.interfaces.get(form.choice("interface")).ok_or("Choose an interface.")?;
+    fn network_from(&self, form: &Form) -> Result<NetworkAnswer, String> {
+        let chosen: Vec<&InterfaceFact> =
+            form.picked("interfaces").iter().filter_map(|index| self.facts.interfaces.get(*index)).collect();
+        let (interface, bond) = match chosen.as_slice() {
+            [] => return Err(String::from("Pick an interface.")),
+            [single] => (Some(single.name.clone()), None),
+            members => {
+                let members = members
+                    .iter()
+                    .map(|member| member.mac.parse::<MacAddress>().map_err(|error| error.to_string()))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let mode = BOND_MODES.get(form.cycled("mode")).map_or(BondMode::default(), |(mode, _)| *mode);
+                let bond = BondConfiguration {
+                    mode,
+                    members,
+                    hash_policy: HashPolicy::default(),
+                    lacp_rate: LacpRate::default(),
+                };
+                (None, Some(bond))
+            }
+        };
+        let vlan_text = form.text("vlan");
+        let vlan = if vlan_text.is_empty() {
+            None
+        } else {
+            Some(
+                vlan_text
+                    .parse::<u16>()
+                    .ok()
+                    .filter(|vlan| is_valid_vlan(*vlan))
+                    .ok_or("A VLAN ID is from 1 to 4094.")?,
+            )
+        };
         let address = form.text("address").parse::<StaticAddress>().map_err(|error| error.to_string())?;
         let gateway_text = form.text("gateway");
         let gateway = if gateway_text.is_empty() {
@@ -574,15 +654,73 @@ impl Wizard {
             )
         };
         let resolvers = parse_addresses(&form.text("resolvers"))?;
-        let network = NetworkAnswer { interface: interface.name.clone(), address, gateway, resolvers };
+        Ok(NetworkAnswer { interface, bond, vlan, address, gateway, resolvers })
+    }
+
+    fn cluster_address(&self) -> Option<Ipv4Addr> {
+        match &self.draft.cluster {
+            Some(ClusterAnswer::Create { address, .. }) => address.map(|address| address.address),
+            _ => None,
+        }
+    }
+
+    fn accept_network(&mut self, form: &Form) -> Result<Request, String> {
+        let network = self.network_from(form)?;
+        if self.draft.accepted_network.as_ref() == Some(&network) {
+            return Ok(self.network_accepted(network));
+        }
+        self.draft.network = Some(network.clone());
+        self.draft.network_checks.clear();
+        self.draft.accepted_network = None;
+        self.message = Some((String::from("Checking the network..."), Style::Warning));
+        Ok(Request::CheckNetwork { network, cluster_address: self.cluster_address() })
+    }
+
+    fn network_accepted(&mut self, network: NetworkAnswer) -> Request {
         self.draft.network = Some(network.clone());
         if let Some(ClusterAnswer::Join { code, address }) = self.draft.cluster.clone() {
             self.draft.invitation = None;
             self.reopen(Screen::Invitation);
-            return Ok(Request::CheckInvitation { code, address, network });
+            return Request::CheckInvitation { code, address, network };
         }
+        self.message = None;
         self.open(Screen::Disk);
-        Ok(Request::Nothing)
+        Request::Nothing
+    }
+
+    pub fn network_checked(&mut self, checks: Vec<NetworkCheck>) -> Request {
+        let Some(network) = self.draft.network.clone() else {
+            return Request::Nothing;
+        };
+        let has_failure = checks.iter().any(|check| matches!(check.outcome, CheckOutcome::Failed(_)));
+        let has_warning = checks.iter().any(|check| matches!(check.outcome, CheckOutcome::Warning(_)));
+        self.draft.network_checks = checks;
+        if has_failure {
+            self.message = Some((String::from("Fix the network before going on."), Style::Bad));
+            return Request::Nothing;
+        }
+        self.draft.accepted_network = Some(network.clone());
+        if has_warning {
+            self.message = Some((String::from("Press Enter again to go on anyway."), Style::Warning));
+            return Request::Nothing;
+        }
+        self.network_accepted(network)
+    }
+
+    fn check_lines(&self) -> Vec<Line> {
+        self.draft
+            .network_checks
+            .iter()
+            .map(|check| match &check.outcome {
+                CheckOutcome::Passed => {
+                    Line::styled("  ok    ", Style::Good).then(check.label.clone(), Style::Normal)
+                }
+                CheckOutcome::Warning(detail) => Line::styled("  warn  ", Style::Warning)
+                    .then(format!("{}: {detail}", check.label), Style::Normal),
+                CheckOutcome::Failed(detail) => Line::styled("  fail  ", Style::Bad)
+                    .then(format!("{}: {detail}", check.label), Style::Normal),
+            })
+            .collect()
     }
 
     fn accept_disk(&mut self, form: &Form) -> Result<(), String> {
@@ -750,6 +888,11 @@ impl Wizard {
                 Line::default(),
                 Line::styled("                               [ Restart ]", Style::Selected),
             ],
+            Screen::Network => {
+                let mut lines = self.form().lines();
+                lines.extend(self.check_lines());
+                lines
+            }
             _ => self.form().lines(),
         };
         if let Some((message, style)) = &self.message {

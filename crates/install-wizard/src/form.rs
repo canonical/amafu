@@ -10,6 +10,8 @@ pub struct ChoiceOption {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Field {
     Choice { options: Vec<ChoiceOption>, selected: usize },
+    Picks { options: Vec<ChoiceOption>, picked: Vec<bool>, cursor: usize },
+    Cycle { label: String, options: Vec<String>, selected: usize },
     Text { label: String, value: String, width: usize, hint: String },
     Check { label: String, hint: String, is_checked: bool, is_locked: bool },
     Button { label: String },
@@ -96,6 +98,16 @@ impl Form {
         };
         let moves_on = match field {
             Field::Choice { options, selected } => step_choice(options, selected, key),
+            Field::Picks { options, picked, cursor } => step_picks(options, picked, cursor, key),
+            Field::Cycle { options, selected, .. } => {
+                let count = options.len().max(1);
+                match key {
+                    Key::Right | Key::Character(' ') => *selected = (*selected + 1) % count,
+                    Key::Left => *selected = (*selected + count - 1) % count,
+                    _ => {}
+                }
+                matches!(key, Key::Up | Key::Down)
+            }
             Field::Text { value, width, .. } => {
                 edit_text(value, *width, key);
                 matches!(key, Key::Up | Key::Down)
@@ -132,6 +144,37 @@ impl Form {
             .iter()
             .find_map(|element| match element {
                 Element::Field { id, field: Field::Choice { selected, .. } } if *id == wanted => {
+                    Some(*selected)
+                }
+                _ => None,
+            })
+            .unwrap_or_default()
+    }
+
+    #[must_use]
+    pub fn picked(&self, wanted: &str) -> Vec<usize> {
+        self.elements
+            .iter()
+            .find_map(|element| match element {
+                Element::Field { id, field: Field::Picks { picked, .. } } if *id == wanted => Some(
+                    picked
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, is_picked)| **is_picked)
+                        .map(|(index, _)| index)
+                        .collect(),
+                ),
+                _ => None,
+            })
+            .unwrap_or_default()
+    }
+
+    #[must_use]
+    pub fn cycled(&self, wanted: &str) -> usize {
+        self.elements
+            .iter()
+            .find_map(|element| match element {
+                Element::Field { id, field: Field::Cycle { selected, .. } } if *id == wanted => {
                     Some(*selected)
                 }
                 _ => None,
@@ -184,6 +227,23 @@ fn step_choice(options: &[ChoiceOption], selected: &mut usize, key: Key) -> bool
     }
 }
 
+fn step_picks(options: &[ChoiceOption], picked: &mut [bool], cursor: &mut usize, key: Key) -> bool {
+    match key {
+        Key::Up if *cursor > 0 => *cursor -= 1,
+        Key::Down if *cursor + 1 < options.len() => *cursor += 1,
+        Key::Up | Key::Down => return true,
+        Key::Character(' ') => {
+            if let (Some(option), Some(is_picked)) = (options.get(*cursor), picked.get_mut(*cursor))
+                && option.is_enabled
+            {
+                *is_picked = !*is_picked;
+            }
+        }
+        _ => {}
+    }
+    false
+}
+
 fn edit_text(value: &mut String, width: usize, key: Key) {
     match key {
         Key::Character(character) if value.chars().count() < width => value.push(character),
@@ -210,6 +270,24 @@ fn field_lines(field: &Field, is_focused: bool) -> Vec<Line> {
                 Line::styled(text, style)
             })
             .collect(),
+        Field::Picks { options, picked, cursor } => options
+            .iter()
+            .enumerate()
+            .map(|(index, option)| {
+                let mark = if picked.get(index).copied().unwrap_or(false) { "[x]" } else { "[ ]" };
+                let style = match (option.is_enabled, is_focused && index == *cursor) {
+                    (false, _) => Style::Dim,
+                    (true, true) => Style::Selected,
+                    (true, false) => Style::Normal,
+                };
+                Line::styled(format!("  {mark} {}", option.text), style)
+            })
+            .collect(),
+        Field::Cycle { label, options, selected } => {
+            let value = options.get(*selected).cloned().unwrap_or_default();
+            let style = if is_focused { Style::Selected } else { Style::Normal };
+            vec![Line::plain(format!("  {label:<LABEL_WIDTH$} ")).then(format!("< {value} >"), style)]
+        }
         Field::Text { label, value, width, hint } => {
             let shown = format!("{value:<width$}");
             let mut line = Line::plain(format!("  {label:<LABEL_WIDTH$} ["));
@@ -274,6 +352,37 @@ mod tests {
             },
             Element::Field { id: "install", field: Field::Button { label: String::from("Install") } },
         ])
+    }
+
+    #[test]
+    fn picks_toggle_with_space_and_cycles_wrap_both_ways() {
+        let option = |text: &str| ChoiceOption { text: text.to_owned(), is_enabled: true };
+        let mut form = Form::new(vec![
+            Element::Field {
+                id: "interfaces",
+                field: Field::Picks {
+                    options: vec![option("eno1"), option("eno2")],
+                    picked: vec![true, false],
+                    cursor: 0,
+                },
+            },
+            Element::Field {
+                id: "mode",
+                field: Field::Cycle {
+                    label: String::from("Bond mode"),
+                    options: vec![String::from("active-backup"), String::from("802.3ad")],
+                    selected: 0,
+                },
+            },
+        ]);
+        form.handle(Key::Down);
+        form.handle(Key::Character(' '));
+        assert_eq!(form.picked("interfaces"), vec![0, 1]);
+        form.handle(Key::Down);
+        form.handle(Key::Left);
+        assert_eq!(form.cycled("mode"), 1);
+        form.handle(Key::Right);
+        assert_eq!(form.cycled("mode"), 0);
     }
 
     #[test]
