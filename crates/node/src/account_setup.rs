@@ -15,6 +15,7 @@ use tokio::task::JoinSet;
 const RETRY_DELAY: Duration = Duration::from_secs(5);
 const REMINDER_INTERVAL: Duration = Duration::from_secs(300);
 const RECOVERY_WORD: &str = "recover";
+const ADDRESS_WAIT_ATTEMPTS: u32 = 6;
 
 fn is_first_core_member(configuration: &NodeConfiguration) -> bool {
     configuration.state.voters.iter().min() == Some(&configuration.state.listen)
@@ -75,6 +76,12 @@ async fn offer_setup_code(store: &dyn Store) -> anyhow::Result<()> {
     publish(store, &code, false).await?;
     tracing::info!("a setup code for the first administrator was published");
     let digest = setup_code_sha256(&code);
+    for _ in 0..ADDRESS_WAIT_ATTEMPTS {
+        if dashboard_address(store).await.is_some() {
+            break;
+        }
+        tokio::time::sleep(RETRY_DELAY).await;
+    }
     while !has_users(store).await.unwrap_or(false) {
         if published_digest(store).await.is_some_and(|published| published != digest) {
             println!("  A setup code was issued elsewhere; the one shown on this console no longer works.");
@@ -136,5 +143,6 @@ pub fn setup_code_role(roles: &mut JoinSet<()>, store: Arc<dyn Store>, configura
             tracing::warn!(%error, "the setup code cannot be published yet; trying again");
             tokio::time::sleep(RETRY_DELAY).await;
         }
+        std::future::pending::<()>().await;
     });
 }

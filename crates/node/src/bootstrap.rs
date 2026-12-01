@@ -88,7 +88,7 @@ pub fn bootstrap_role(roles: &mut JoinSet<()>, store: Arc<dyn Store>, section: B
             match bootstrap(store.as_ref(), &section).await {
                 Ok(()) => {
                     tracing::info!(cluster = %section.cluster_name, "the new cluster's first records are written");
-                    return;
+                    std::future::pending::<()>().await;
                 }
                 Err(error) => {
                     tracing::warn!(%error, "the new cluster's first records cannot be written yet; trying again");
