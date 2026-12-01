@@ -13,7 +13,7 @@ use amafu_installation::Stage;
 use amafu_installation::answers::{
     ANSWERS_VERSION, Answers, ClusterAnswer, DiskAnswer, NetworkAnswer, NodeAnswer,
 };
-use amafu_installation::layout::{DiskLayout, DiskUse, GIBIBYTE};
+use amafu_installation::layout::{DiskLayout, DiskUse};
 use amafu_network::StaticAddress;
 
 use crate::facts::{MachineFacts, human_size};
@@ -235,8 +235,8 @@ impl Wizard {
             row("Processors", facts.processors.clone(), ok(facts.has_virtualisation)),
             row(
                 "Memory",
-                format!("{} GiB", facts.memory_bytes / GIBIBYTE),
-                ok(facts.memory_bytes >= facts::SMALLEST_MEMORY_BYTES),
+                format!("{} GiB", facts.memory_gibibytes()),
+                ok(facts.memory_gibibytes() >= facts::SMALLEST_MEMORY_GIBIBYTES),
             ),
             row(
                 "Disks",
@@ -249,7 +249,7 @@ impl Wizard {
             ),
             row(
                 "Network",
-                format!("{} interfaces, {linked} with a link", facts.interfaces.len()),
+                format!("{} found, {linked} with a link", facts.interfaces.len()),
                 ok(!facts.interfaces.is_empty()),
             ),
             row("Clock", facts.clock.clone(), ("check", Style::Warning)),

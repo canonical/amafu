@@ -1,3 +1,5 @@
+use amafu_installation::layout::GIBIBYTE;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiskFact {
     pub name: String,
@@ -30,9 +32,14 @@ pub struct MachineFacts {
     pub interfaces: Vec<InterfaceFact>,
 }
 
-pub const SMALLEST_MEMORY_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+pub const SMALLEST_MEMORY_GIBIBYTES: u64 = 4;
 
 impl MachineFacts {
+    #[must_use]
+    pub fn memory_gibibytes(&self) -> u64 {
+        self.memory_bytes.div_ceil(GIBIBYTE)
+    }
+
     #[must_use]
     pub fn installable_disks(&self) -> Vec<&DiskFact> {
         self.disks.iter().filter(|disk| !disk.is_installer).collect()
@@ -44,7 +51,7 @@ impl MachineFacts {
         if !self.has_virtualisation {
             blockers.push(String::from("the processors offer no hardware virtualisation (VT-x or AMD-V)"));
         }
-        if self.memory_bytes < SMALLEST_MEMORY_BYTES {
+        if self.memory_gibibytes() < SMALLEST_MEMORY_GIBIBYTES {
             blockers.push(String::from("Amafu needs at least 4 GiB of memory"));
         }
         if self.installable_disks().is_empty() {
