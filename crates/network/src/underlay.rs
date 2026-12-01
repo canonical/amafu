@@ -251,9 +251,10 @@ async fn bond_up(handle: &Handle, bond: &BondConfiguration, mtu: Option<u32>) ->
         let found = existing
             .iter()
             .find(|link| hardware_address(link) == Some(*mac) && link_name(link) != Some(BOND_NAME));
-        match found {
-            Some(link) => members.push(link.header.index),
-            None => tracing::warn!(%mac, "a bond member is missing; the bond comes up without it"),
+        if let Some(link) = found {
+            members.push(link.header.index);
+        } else {
+            tracing::warn!(%mac, "a bond member is missing; the bond comes up without it");
         }
     }
     if members.is_empty() {
