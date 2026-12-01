@@ -19,7 +19,7 @@ use amafu_interfaces::ExternalTool;
 use amafu_node_configuration::NodeConfiguration;
 use amafu_system::boot_entries::{BootEntry, LOADER_PATH, install_boot_entry};
 use amafu_system::boot_media::{INSTALLER_PARTITION_NAME, find_partition};
-use amafu_system::early_boot::{expose_boot_slot, mount_boot_partition};
+use amafu_system::early_boot::{allow_firmware_variable_writes, expose_boot_slot, mount_boot_partition};
 use amafu_system::modules::load_listed_modules;
 use joining::Joiner;
 
@@ -144,7 +144,10 @@ fn register_boot_entry(table: &PartitionTable) {
         partition_guid_le: boot.guid.to_bytes_le(),
         loader_path: LOADER_PATH.to_owned(),
     };
-    match install_boot_entry(Path::new(EFIVARS), &entry) {
+    let written = allow_firmware_variable_writes(Path::new(EFIVARS))
+        .map_err(std::io::Error::other)
+        .and_then(|()| install_boot_entry(Path::new(EFIVARS), &entry));
+    match written {
         Ok(number) => tracing::info!(
             entry = format!("Boot{number:04X}"),
             "the firmware starts Amafu from the disk first"

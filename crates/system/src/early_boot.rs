@@ -166,6 +166,10 @@ pub fn expose_boot_slot(slot_directory: &Path, target: &Path) -> Result<(), Earl
     rustix::mount::mount_remount(target, read_only, c"").map_err(mount_failure(target))
 }
 
+pub fn allow_firmware_variable_writes(efivars: &Path) -> Result<(), EarlyBootError> {
+    rustix::mount::mount_remount(efivars, RESTRICTED, c"").map_err(mount_failure(efivars))
+}
+
 pub fn set_hostname(name: &str) -> Result<(), EarlyBootError> {
     rustix::system::sethostname(name.as_bytes()).map_err(|error| EarlyBootError::Hostname(error.into()))
 }
