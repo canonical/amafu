@@ -162,7 +162,7 @@ pub async fn facts(image: &VerifiedImage) -> MachineFacts {
     let (processors, has_virtualisation) = processors();
     let memory_bytes = capacity(Path::new(PROC)).memory_mebibytes * 1024 * 1024;
     MachineFacts {
-        version: image.image.version.to_string(),
+        version: image.image.version.clone(),
         signed_by: image.image_keys.first().map(|key| key.chars().take(16).collect()).unwrap_or_default(),
         secure_boot: secure_boot(),
         processors,

@@ -1,5 +1,6 @@
 mod console;
 mod machine;
+mod network_check;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -144,7 +145,7 @@ async fn install(media: InstallMedia) -> anyhow::Result<()> {
     let facts = machine::facts(&image).await;
     let answers_path = media.answers();
     let logs = media.logs();
-    let installer: console::Installer = Arc::new(move |answers: &Answers, report: &mut dyn FnMut(Stage)| {
+    let install: console::Installer = Arc::new(move |answers: &Answers, report: &mut dyn FnMut(Stage)| {
         answers.save(&answers_path)?;
         let outcome = write_disk(answers, &image, report);
         if let Err(error) = &outcome {
@@ -152,7 +153,15 @@ async fn install(media: InstallMedia) -> anyhow::Result<()> {
         }
         outcome
     });
-    tokio::task::spawn_blocking(move || console::run_wizard(facts, &installer)).await??;
+    let runtime = tokio::runtime::Handle::current();
+    let actions = console::Actions {
+        install,
+        check_network: Arc::new(move |network, cluster_address| {
+            network_check::check_network(&runtime, network, cluster_address)
+        }),
+        check_invitation: Arc::new(|_, _, _| Err(String::from("Joining a cluster is not available yet."))),
+    };
+    tokio::task::spawn_blocking(move || console::run_wizard(facts, &actions)).await??;
     Ok(())
 }
 

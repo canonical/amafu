@@ -5,12 +5,24 @@ use std::time::Duration;
 
 use amafu_install_wizard::facts::MachineFacts;
 use amafu_install_wizard::keys::KeyDecoder;
-use amafu_install_wizard::{Request, Wizard};
+use std::net::Ipv4Addr;
+
+use amafu_install_wizard::{Invitation, NetworkCheck, Request, Wizard};
 use amafu_installation::Stage;
-use amafu_installation::answers::Answers;
+use amafu_installation::answers::{Answers, NetworkAnswer};
 use rustix::termios::{OptionalActions, Termios, tcgetattr, tcsetattr};
 
 pub type Installer = Arc<dyn Fn(&Answers, &mut dyn FnMut(Stage)) -> anyhow::Result<String> + Send + Sync>;
+pub type NetworkChecker = Arc<dyn Fn(&NetworkAnswer, Option<Ipv4Addr>) -> Vec<NetworkCheck> + Send + Sync>;
+pub type InvitationChecker =
+    Arc<dyn Fn(&str, Option<Ipv4Addr>, &NetworkAnswer) -> Result<Invitation, String> + Send + Sync>;
+
+#[derive(Clone)]
+pub struct Actions {
+    pub install: Installer,
+    pub check_network: NetworkChecker,
+    pub check_invitation: InvitationChecker,
+}
 
 const ESCAPE_WAIT: Duration = Duration::from_millis(80);
 const HIDE_CURSOR: &str = "\x1b[?25l";
@@ -20,6 +32,8 @@ enum Event {
     Input(Vec<u8>),
     Progress(Stage),
     Finished(Result<String, String>),
+    NetworkChecked(Vec<NetworkCheck>),
+    InvitationChecked(Result<Invitation, String>),
 }
 
 fn read_keys(events: &Sender<Event>) {
@@ -56,6 +70,13 @@ fn draw(wizard: &Wizard) -> std::io::Result<()> {
     output.flush()
 }
 
+fn in_background(events: &Sender<Event>, work: impl FnOnce() -> Event + Send + 'static) {
+    let events = events.clone();
+    std::thread::spawn(move || {
+        let _ = events.send(work());
+    });
+}
+
 fn start_installation(installer: &Installer, answers: Answers, events: Sender<Event>) {
     let installer = Arc::clone(installer);
     std::thread::spawn(move || {
@@ -67,14 +88,31 @@ fn start_installation(installer: &Installer, answers: Answers, events: Sender<Ev
     });
 }
 
-pub fn run_wizard(facts: MachineFacts, installer: &Installer) -> std::io::Result<()> {
+pub fn run_wizard(facts: MachineFacts, actions: &Actions) -> std::io::Result<()> {
     let original = make_raw()?;
-    let outcome = drive(facts, installer);
+    let outcome = drive(facts, actions);
     restore(&original)?;
     outcome
 }
 
-fn drive(facts: MachineFacts, installer: &Installer) -> std::io::Result<()> {
+fn perform(request: Request, actions: &Actions, events: &Sender<Event>) -> bool {
+    match request {
+        Request::Nothing => {}
+        Request::Install(answers) => start_installation(&actions.install, *answers, events.clone()),
+        Request::CheckNetwork { network, cluster_address } => {
+            let check = Arc::clone(&actions.check_network);
+            in_background(events, move || Event::NetworkChecked(check(&network, cluster_address)));
+        }
+        Request::CheckInvitation { code, address, network } => {
+            let check = Arc::clone(&actions.check_invitation);
+            in_background(events, move || Event::InvitationChecked(check(&code, address, &network)));
+        }
+        Request::Restart => return true,
+    }
+    false
+}
+
+fn drive(facts: MachineFacts, actions: &Actions) -> std::io::Result<()> {
     let (events, received) = mpsc::channel();
     let input_events = events.clone();
     std::thread::spawn(move || read_keys(&input_events));
@@ -92,6 +130,17 @@ fn drive(facts: MachineFacts, installer: &Installer) -> std::io::Result<()> {
                 wizard.finished(outcome);
                 Vec::new()
             }
+            Ok(Event::NetworkChecked(checks)) => {
+                let request = wizard.network_checked(checks);
+                if perform(request, actions, &events) {
+                    return Ok(());
+                }
+                Vec::new()
+            }
+            Ok(Event::InvitationChecked(checked)) => {
+                wizard.invitation_checked(checked);
+                Vec::new()
+            }
             Err(RecvTimeoutError::Timeout) => {
                 let keys = decoder.flush();
                 if keys.is_empty() {
@@ -102,15 +151,8 @@ fn drive(facts: MachineFacts, installer: &Installer) -> std::io::Result<()> {
             Err(RecvTimeoutError::Disconnected) => return Ok(()),
         };
         for key in keys {
-            match wizard.handle(key) {
-                Request::Nothing => {}
-                Request::Install(answers) => start_installation(installer, *answers, events.clone()),
-                Request::CheckInvitation { .. } => {
-                    wizard.invitation_checked(Err(String::from(
-                        "Joining a cluster is not available in this version yet.",
-                    )));
-                }
-                Request::Restart => return Ok(()),
+            if perform(wizard.handle(key), actions, &events) {
+                return Ok(());
             }
         }
         draw(&wizard)?;

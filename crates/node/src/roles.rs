@@ -637,6 +637,26 @@ fn vm_preparation_roles(roles: &mut JoinSet<()>, services: &Services, settings: 
     );
 }
 
+fn first_start_roles(
+    roles: &mut JoinSet<()>,
+    services: &Services,
+    settings: ReconcilerSettings,
+    configuration: &NodeConfiguration,
+) {
+    let accounts_store = Arc::clone(&services.store);
+    singleton_role(
+        roles,
+        "accounts",
+        move |_| AccountsController::new(Arc::clone(&accounts_store)),
+        services,
+        settings,
+    );
+    if let Some(section) = configuration.bootstrap.clone() {
+        crate::bootstrap::bootstrap_role(roles, Arc::clone(&services.store), section);
+    }
+    crate::account_setup::setup_code_role(roles, Arc::clone(&services.store), configuration);
+}
+
 fn core_roles(
     roles: &mut JoinSet<()>,
     services: &Services,
@@ -709,14 +729,6 @@ fn core_roles(
         services,
         settings,
     );
-    let accounts_store = store();
-    singleton_role(
-        roles,
-        "accounts",
-        move |_| AccountsController::new(Arc::clone(&accounts_store)),
-        services,
-        settings,
-    );
     let revocation_store = store();
     singleton_role(
         roles,
@@ -726,10 +738,7 @@ fn core_roles(
         settings,
     );
     cluster_record_roles(roles, services, settings);
-    if let Some(section) = configuration.bootstrap.clone() {
-        crate::bootstrap::bootstrap_role(roles, store(), section);
-    }
-    crate::account_setup::setup_code_role(roles, store(), configuration);
+    first_start_roles(roles, services, settings, configuration);
     vm_preparation_roles(roles, services, settings);
     environment_roles(roles, services, settings, configuration);
     let floating_store = store();
