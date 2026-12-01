@@ -8,7 +8,7 @@ use amafu_install_wizard::keys::KeyDecoder;
 use amafu_install_wizard::{Request, Wizard};
 use amafu_installation::Stage;
 use amafu_installation::answers::Answers;
-use rustix::termios::{OptionalActions, tcgetattr, tcsetattr};
+use rustix::termios::{OptionalActions, Termios, tcgetattr, tcsetattr};
 
 pub type Installer = Arc<dyn Fn(&Answers, &mut dyn FnMut(Stage)) -> anyhow::Result<String> + Send + Sync>;
 
@@ -32,11 +32,20 @@ fn read_keys(events: &Sender<Event>) {
     }
 }
 
-fn make_raw() -> std::io::Result<()> {
+fn make_raw() -> std::io::Result<Termios> {
     let stdin = std::io::stdin();
-    let mut settings = tcgetattr(&stdin)?;
+    let original = tcgetattr(&stdin)?;
+    let mut settings = original.clone();
     settings.make_raw();
     tcsetattr(&stdin, OptionalActions::Now, &settings)?;
+    Ok(original)
+}
+
+fn restore(original: &Termios) -> std::io::Result<()> {
+    let mut output = std::io::stdout().lock();
+    output.write_all(format!("{SHOW_CURSOR}\x1b[0m\x1b[2J\x1b[H").as_bytes())?;
+    output.flush()?;
+    tcsetattr(std::io::stdin(), OptionalActions::Now, original)?;
     Ok(())
 }
 
@@ -59,7 +68,13 @@ fn start_installation(installer: &Installer, answers: Answers, events: Sender<Ev
 }
 
 pub fn run_wizard(facts: MachineFacts, installer: &Installer) -> std::io::Result<()> {
-    make_raw()?;
+    let original = make_raw()?;
+    let outcome = drive(facts, installer);
+    restore(&original)?;
+    outcome
+}
+
+fn drive(facts: MachineFacts, installer: &Installer) -> std::io::Result<()> {
     let (events, received) = mpsc::channel();
     let input_events = events.clone();
     std::thread::spawn(move || read_keys(&input_events));
@@ -95,10 +110,7 @@ pub fn run_wizard(facts: MachineFacts, installer: &Installer) -> std::io::Result
                         "Joining a cluster is not available in this version yet.",
                     )));
                 }
-                Request::Restart => {
-                    print!("{SHOW_CURSOR}\x1b[2J\x1b[H");
-                    return std::io::stdout().flush();
-                }
+                Request::Restart => return Ok(()),
             }
         }
         draw(&wizard)?;
