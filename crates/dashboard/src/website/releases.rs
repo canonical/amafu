@@ -18,7 +18,8 @@ static SHA_CACHE: LazyLock<Mutex<HashMap<PathBuf, String>>> = LazyLock::new(|| M
 pub(super) struct ReleaseQuery {
     track: Option<String>,
     arch: Option<String>,
-    q: Option<String>,
+    #[serde(rename = "q")]
+    search: Option<String>,
     limit: Option<usize>,
 }
 
@@ -49,6 +50,8 @@ struct DownloadLinks {
     image: String,
     manifest: String,
     sha256: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    installer: Option<String>,
 }
 
 #[derive(Clone)]
@@ -60,12 +63,21 @@ struct ReleaseSource {
     image_path: PathBuf,
     image_file_name: String,
     image_size: u64,
+    signed_manifest: Option<PathBuf>,
+    installer: Option<PathBuf>,
+}
+
+const IMAGE_FILE: &str = "node-image.tar";
+const SIGNED_MANIFEST_FILE: &str = "node-image.json";
+const INSTALLER_FILE: &str = "amafu-installer.img";
+
+fn present(path: PathBuf) -> Option<PathBuf> {
+    path.is_file().then_some(path)
 }
 
 pub(super) fn releases_root() -> PathBuf {
     std::env::var("AMAFU_WEBSITE_RELEASES_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from("/home/ubuntu/amafu/target/lab-release"))
+        .map_or_else(|_| PathBuf::from("/home/ubuntu/amafu/target/lab-release"), PathBuf::from)
 }
 
 fn looks_like_release_version(version: &str) -> bool {
@@ -95,7 +107,8 @@ fn to_published_at(metadata: &std::fs::Metadata) -> String {
     let modified = metadata.modified().ok();
     let datetime = modified
         .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-        .and_then(|seconds| time::OffsetDateTime::from_unix_timestamp(seconds.as_secs() as i64).ok())
+        .and_then(|seconds| i64::try_from(seconds.as_secs()).ok())
+        .and_then(|seconds| time::OffsetDateTime::from_unix_timestamp(seconds).ok())
         .unwrap_or(time::OffsetDateTime::UNIX_EPOCH);
     datetime
         .format(&time::format_description::well_known::Rfc3339)
@@ -117,10 +130,10 @@ fn hash_file(path: &Path) -> std::io::Result<String> {
 }
 
 fn cached_hash(path: &Path) -> std::io::Result<String> {
-    if let Ok(cache) = SHA_CACHE.lock() {
-        if let Some(existing) = cache.get(path) {
-            return Ok(existing.clone());
-        }
+    if let Ok(cache) = SHA_CACHE.lock()
+        && let Some(existing) = cache.get(path)
+    {
+        return Ok(existing.clone());
     }
     let hash = hash_file(path)?;
     if let Ok(mut cache) = SHA_CACHE.lock() {
@@ -139,7 +152,7 @@ fn release_sources(root: &Path) -> Vec<ReleaseSource> {
                 return None;
             }
             let version = entry.file_name().to_string_lossy().to_string();
-            let image_path = path.join("node-image.tar");
+            let image_path = path.join(IMAGE_FILE);
             let metadata = image_path.metadata().ok()?;
             Some(ReleaseSource {
                 version: version.clone(),
@@ -149,6 +162,8 @@ fn release_sources(root: &Path) -> Vec<ReleaseSource> {
                 image_path,
                 image_file_name: format!("node-image-{version}.tar"),
                 image_size: metadata.len(),
+                signed_manifest: present(path.join(SIGNED_MANIFEST_FILE)),
+                installer: present(path.join(INSTALLER_FILE)),
             })
         })
         .collect::<Vec<_>>();
@@ -174,12 +189,15 @@ fn item(release: &ReleaseSource) -> ReleaseItem {
             image: format!("/downloads/{}/{}/{}/image", release.track, release.version, release.arch),
             manifest: format!("/downloads/{}/{}/{}/manifest", release.track, release.version, release.arch),
             sha256: format!("/downloads/{}/{}/{}/sha256", release.track, release.version, release.arch),
+            installer: release.installer.as_ref().map(|_| {
+                format!("/downloads/{}/{}/{}/installer", release.track, release.version, release.arch)
+            }),
         },
     }
 }
 
 fn list_filtered(root: &Path, query: &ReleaseQuery) -> Vec<ReleaseItem> {
-    let search = query.q.as_ref().map(|value| value.to_lowercase());
+    let search = query.search.as_ref().map(|value| value.to_lowercase());
     let mut releases = release_sources(root)
         .into_iter()
         .filter(|release| query.track.as_ref().is_none_or(|track| release.track.eq_ignore_ascii_case(track)))
@@ -234,12 +252,22 @@ fn manifest(release: &ReleaseSource, host: &str) -> serde_json::Value {
     })
 }
 
-fn image_redirect(release: &ReleaseSource) -> Response {
-    let target = format!("/artifacts/{}/node-image.tar", release.version);
-    Redirect::temporary(&target).into_response()
+fn file_redirect(release: &ReleaseSource, file: &str) -> Response {
+    Redirect::temporary(&format!("/artifacts/{}/{file}", release.version)).into_response()
 }
 
 fn manifest_response(release: &ReleaseSource, host: &str) -> Response {
+    if let Some(signed) = release.signed_manifest.as_ref().and_then(|path| std::fs::read_to_string(path).ok())
+    {
+        return (
+            [
+                (axum::http::header::CONTENT_TYPE, "application/json"),
+                (axum::http::header::CACHE_CONTROL, "no-store"),
+            ],
+            signed,
+        )
+            .into_response();
+    }
     (
         [
             (axum::http::header::CONTENT_TYPE, "application/json"),
@@ -264,7 +292,8 @@ fn checksum_response(release: &ReleaseSource) -> Response {
 
 fn artifact_response(release: &ReleaseSource, artifact: &str, host: &str) -> Response {
     match artifact {
-        "image" => image_redirect(release),
+        "image" => file_redirect(release, IMAGE_FILE),
+        "installer" if release.installer.is_some() => file_redirect(release, INSTALLER_FILE),
         "manifest" => manifest_response(release, host),
         "sha256" => checksum_response(release),
         _ => (StatusCode::NOT_FOUND, "unknown artifact").into_response(),
@@ -275,8 +304,7 @@ fn host(headers: &axum::http::HeaderMap) -> String {
     headers
         .get(axum::http::header::HOST)
         .and_then(|value| value.to_str().ok())
-        .map(str::to_owned)
-        .unwrap_or_else(|| String::from("localhost"))
+        .map_or_else(|| String::from("localhost"), str::to_owned)
 }
 
 pub(super) async fn download(

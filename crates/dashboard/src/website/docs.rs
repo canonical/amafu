@@ -33,8 +33,7 @@ struct DocPage {
 
 pub(super) fn docs_root() -> PathBuf {
     std::env::var("AMAFU_WEBSITE_DOCS_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from("/home/ubuntu/amafu/docs"))
+        .map_or_else(|_| PathBuf::from("/home/ubuntu/amafu/docs"), PathBuf::from)
 }
 
 fn markdown_files(root: &Path) -> Vec<PathBuf> {
@@ -63,14 +62,15 @@ fn title_for(path: &str, content: &str) -> String {
         .find_map(|line| line.strip_prefix("# "))
         .map(str::trim)
         .filter(|title| !title.is_empty())
-        .map(str::to_owned)
-        .unwrap_or_else(|| {
-            std::path::Path::new(path)
-                .file_stem()
-                .and_then(|name| name.to_str())
-                .map(str::to_owned)
-                .unwrap_or_else(|| String::from("Document"))
-        })
+        .map_or_else(
+            || {
+                std::path::Path::new(path)
+                    .file_stem()
+                    .and_then(|name| name.to_str())
+                    .map_or_else(|| String::from("Document"), str::to_owned)
+            },
+            str::to_owned,
+        )
 }
 
 fn category_for(relative: &Path) -> String {
@@ -78,8 +78,7 @@ fn category_for(relative: &Path) -> String {
         .components()
         .next()
         .and_then(|component| component.as_os_str().to_str())
-        .map(str::to_owned)
-        .unwrap_or_else(|| String::from("general"))
+        .map_or_else(|| String::from("general"), str::to_owned)
 }
 
 fn relative(root: &Path, path: &Path) -> Option<String> {

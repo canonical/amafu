@@ -37,6 +37,7 @@
       release.innerHTML = '<td data-heading="Release"><strong>' + escapeHtml(item.version) + '</strong></td>' +
         '<td data-heading="Architecture">' + escapeHtml(item.arch) + '</td>' +
         '<td data-heading="Track">' + escapeHtml(item.track) + '</td>' +
+        '<td data-heading="Installer">' + (item.downloads.installer ? '<a href="' + encodeURI(item.downloads.installer) + '">amafu-' + escapeHtml(item.version) + '-installer.img</a>' : '—') + '</td>' +
         '<td data-heading="Image"><a href="' + encodeURI(item.downloads.image) + '">' + escapeHtml(item.imageFileName) + '</a></td>' +
         '<td data-heading="Manifest"><a href="' + encodeURI(item.downloads.manifest) + '">' + escapeHtml(item.manifestFileName) + '</a></td>' +
         '<td data-heading="SHA256"><a href="' + encodeURI(item.downloads.sha256) + '"><code>' + escapeHtml(shortHash) + '</code></a></td>' +
@@ -51,7 +52,7 @@
       }
       if (items.length === 0) {
         var empty = document.createElement('tr');
-        empty.innerHTML = '<td colspan="7">No releases match your filters.</td>';
+        empty.innerHTML = '<td colspan="8">No releases match your filters.</td>';
         rows.appendChild(empty);
       }
     }

@@ -28,6 +28,7 @@ pulldown-cmark.workspace = true
 sha2.workspace = true
 
 [dev-dependencies]
+tempfile.workspace = true
 amafu-interfaces.workspace = true
 amafu-simulated-world.workspace = true
 async-trait.workspace = true

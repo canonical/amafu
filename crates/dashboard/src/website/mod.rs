@@ -38,20 +38,25 @@ fn asset(content_type: &'static str, contents: &'static str) -> axum::response::
 
 async fn font(Path(name): Path<String>) -> axum::response::Response {
     match FONTS.iter().find(|(file, _)| *file == name) {
-        Some((_, contents)) => {
-            ([(axum::http::header::CONTENT_TYPE, "font/woff2"), (axum::http::header::CACHE_CONTROL, IMMUTABLE)], *contents)
-                .into_response()
-        }
+        Some((_, contents)) => (
+            [
+                (axum::http::header::CONTENT_TYPE, "font/woff2"),
+                (axum::http::header::CACHE_CONTROL, IMMUTABLE),
+            ],
+            *contents,
+        )
+            .into_response(),
         None => StatusCode::NOT_FOUND.into_response(),
     }
 }
 
 async fn shot(Path(name): Path<String>) -> axum::response::Response {
     match SHOTS.iter().find(|(file, _)| *file == name) {
-        Some((_, contents)) => {
-            ([(axum::http::header::CONTENT_TYPE, "image/png"), (axum::http::header::CACHE_CONTROL, IMMUTABLE)], *contents)
-                .into_response()
-        }
+        Some((_, contents)) => (
+            [(axum::http::header::CONTENT_TYPE, "image/png"), (axum::http::header::CACHE_CONTROL, IMMUTABLE)],
+            *contents,
+        )
+            .into_response(),
         None => StatusCode::NOT_FOUND.into_response(),
     }
 }
