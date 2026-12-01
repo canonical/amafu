@@ -90,7 +90,7 @@ fn write_disk(
     let configuration = configuration_for(answers, image)?;
     let installation = Installation {
         device: Path::new("/dev").join(&answers.disk.device),
-        disk_use: answers.disk.disk_use,
+        disk_use: answers.disk.disk_use(),
         work: PathBuf::from(WORK_DIRECTORY),
     };
     let tools = DiskTools { mtools: tool("mtools"), mke2fs: tool("mke2fs") };

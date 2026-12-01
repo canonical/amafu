@@ -1,5 +1,4 @@
 use amafu_system::boot_media::{BOOT_PARTITION_NAME, DATA_PARTITION_NAME, STORAGE_PARTITION_NAME};
-use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::gpt::{GptPartition, PartitionKind, PartitionTable, SECTOR_BYTES, last_usable_sector};
@@ -11,8 +10,7 @@ pub const SMALLEST_DATA_BYTES: u64 = 64 * GIBIBYTE;
 pub const SMALLEST_WHOLE_DATA_BYTES: u64 = 16 * GIBIBYTE;
 const ALIGNMENT_SECTORS: u64 = MEBIBYTE / SECTOR_BYTES;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case", tag = "use")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DiskUse {
     #[default]
     Whole,

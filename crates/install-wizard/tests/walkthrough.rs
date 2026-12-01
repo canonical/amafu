@@ -98,7 +98,7 @@ fn creating_a_cluster_on_a_split_disk_asks_every_question_once_and_asks_to_type_
         matches!(answers.cluster, ClusterAnswer::Create { ref name, address: Some(_) } if name == "prod-east")
     );
     assert_eq!(answers.disk.device, "nvme0n1");
-    assert_eq!(answers.disk.disk_use, DiskUse::Split { data_gibibytes: 200 });
+    assert_eq!(answers.disk.disk_use(), DiskUse::Split { data_gibibytes: 200 });
     assert_eq!(answers.node.name.as_str(), "node-1");
     wizard.finished(Ok(String::from("/dev/nvme0n1")));
     assert_eq!(wizard.screen(), Screen::Installed);

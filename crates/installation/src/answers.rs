@@ -15,6 +15,7 @@ pub const ANSWERS_VERSION: u32 = 1;
 #[serde(deny_unknown_fields)]
 pub struct Answers {
     pub version: u32,
+    #[serde(with = "serde_yaml_ng::with::singleton_map")]
     pub cluster: ClusterAnswer,
     pub network: NetworkAnswer,
     pub disk: DiskAnswer,
@@ -64,8 +65,24 @@ impl NetworkAnswer {
 #[serde(deny_unknown_fields)]
 pub struct DiskAnswer {
     pub device: String,
-    #[serde(default, flatten)]
-    pub disk_use: DiskUse,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_gibibytes: Option<u64>,
+}
+
+impl DiskAnswer {
+    #[must_use]
+    pub fn new(device: String, disk_use: DiskUse) -> Self {
+        let data_gibibytes = match disk_use {
+            DiskUse::Whole => None,
+            DiskUse::Split { data_gibibytes } => Some(data_gibibytes),
+        };
+        Self { device, data_gibibytes }
+    }
+
+    #[must_use]
+    pub fn disk_use(&self) -> DiskUse {
+        self.data_gibibytes.map_or(DiskUse::Whole, |data_gibibytes| DiskUse::Split { data_gibibytes })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -144,7 +161,6 @@ network:
   resolvers: [10.0.0.2]
 disk:
   device: nvme0n1
-  use: split
   data_gibibytes: 200
 node:
   name: node-1
@@ -154,7 +170,7 @@ node:
     #[test]
     fn an_answer_file_for_a_new_cluster_reads_back_the_same() {
         let answers = Answers::parse(CREATE).unwrap();
-        assert_eq!(answers.disk.disk_use, DiskUse::Split { data_gibibytes: 200 });
+        assert_eq!(answers.disk.disk_use(), DiskUse::Split { data_gibibytes: 200 });
         assert_eq!(answers.node.roles, BTreeSet::from([NodeRole::Core, NodeRole::Compute]));
         assert!(
             matches!(&answers.cluster, ClusterAnswer::Create { name, address: Some(_) } if name == "prod-east")

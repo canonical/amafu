@@ -402,7 +402,7 @@ impl Wizard {
         let disk = self.facts.disks.iter().find(|disk| disk.name == answers.disk.device);
         let disk_text =
             disk.map_or_else(String::new, |disk| format!("{}  {}", human_size(disk.size_bytes), disk.model));
-        let disk_use = match answers.disk.disk_use {
+        let disk_use = match answers.disk.disk_use() {
             DiskUse::Whole => String::from("all of it"),
             DiskUse::Split { data_gibibytes } => {
                 format!("{data_gibibytes} GiB for Amafu, the rest for storage")
@@ -603,7 +603,7 @@ impl Wizard {
             DiskUse::Whole
         };
         DiskLayout::plan(disk.size_bytes, disk_use).map_err(|error| error.to_string())?;
-        self.draft.disk = Some(DiskAnswer { device: disk.name.clone(), disk_use });
+        self.draft.disk = Some(DiskAnswer::new(disk.name.clone(), disk_use));
         Ok(())
     }
 
