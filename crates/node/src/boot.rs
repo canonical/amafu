@@ -22,12 +22,13 @@ pub const ESP_MOUNT: &str = "/run/amafu/esp";
 const BOOTED_SLOT_MOUNT: &str = "/run/amafu/boot/amafu";
 const KERNEL_COMMAND_LINE: &str = "/proc/cmdline";
 const RESOLVER_FILE: &str = "/etc/resolv.conf";
-const PARTITION_WAIT: Duration = Duration::from_secs(10);
+const PARTITION_WAIT: Duration = Duration::from_secs(30);
 const PARTITION_POLL: Duration = Duration::from_millis(100);
 
 async fn wait_for_partition(name: &str) -> anyhow::Result<std::path::PathBuf> {
     let started = std::time::Instant::now();
     loop {
+        crate::hardware::load_hardware_drivers();
         if let Some(device) = find_partition(Path::new(SYSFS_BLOCK), name) {
             return Ok(device);
         }
@@ -94,6 +95,7 @@ fn warm_guest_boot_files(configuration: &NodeConfiguration) {
 pub async fn early_boot() -> anyhow::Result<(NodeConfiguration, ModuleLoading)> {
     load_listed_modules(Path::new(MODULES_DIRECTORY), Path::new(EARLY_MODULE_LIST))?;
     let boot_partition = wait_for_partition(BOOT_PARTITION_NAME).await?;
+    crate::hardware::keep_loading_hardware_drivers();
     match check_boot_partition(Path::new(BOOT_PARTITION_CHECKER), &boot_partition) {
         BootPartitionCheck::Clean => {}
         BootPartitionCheck::Repaired => tracing::warn!("the boot partition had errors and was repaired"),

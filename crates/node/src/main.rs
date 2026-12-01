@@ -7,6 +7,7 @@ mod control;
 mod dashboard;
 mod diagnostics;
 mod distributed_storage;
+mod hardware;
 mod init;
 mod inspection;
 mod install;

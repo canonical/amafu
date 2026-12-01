@@ -60,11 +60,14 @@ fn tool(name: &str) -> ExternalTool {
 async fn find_stick() -> anyhow::Result<PathBuf> {
     let started = std::time::Instant::now();
     loop {
+        crate::hardware::load_hardware_drivers();
         if let Some(device) = find_partition(Path::new(SYSFS_BLOCK), INSTALLER_PARTITION_NAME) {
             return Ok(device);
         }
         if started.elapsed() >= STICK_WAIT {
-            anyhow::bail!("no partition named {INSTALLER_PARTITION_NAME} appeared");
+            anyhow::bail!(
+                "the installer stick was not found: no partition named {INSTALLER_PARTITION_NAME} appeared"
+            );
         }
         tokio::time::sleep(STICK_POLL).await;
     }
@@ -72,7 +75,9 @@ async fn find_stick() -> anyhow::Result<PathBuf> {
 
 async fn prepare() -> anyhow::Result<InstallMedia> {
     load_listed_modules(Path::new(MODULES_DIRECTORY), Path::new(EARLY_MODULE_LIST))?;
+    say("looking for the installer stick");
     let stick = find_stick().await?;
+    crate::hardware::keep_loading_hardware_drivers();
     mount_boot_partition(&stick, Path::new(STICK_MOUNT))?;
     let slot = booted_slot(&std::fs::read_to_string(KERNEL_COMMAND_LINE)?);
     expose_boot_slot(&EspLayout::new(STICK_MOUNT).slot_directory(slot), Path::new(BOOTED_SLOT_MOUNT))?;
@@ -217,9 +222,14 @@ async fn install(media: InstallMedia) -> anyhow::Result<()> {
 }
 
 pub async fn run_installer() -> anyhow::Result<()> {
-    let media = prepare().await?;
-    if let Err(error) = install(media).await {
-        say(&format!("the installation failed: {error:#}"));
+    let outcome = match prepare().await {
+        Ok(media) => install(media).await.map_err(|error| format!("the installation failed: {error:#}")),
+        Err(error) => {
+            Err(format!("the installer cannot start, and nothing was written to this machine: {error:#}"))
+        }
+    };
+    if let Err(message) = outcome {
+        say(&message);
         loop {
             tokio::time::sleep(Duration::from_secs(3600)).await;
         }
