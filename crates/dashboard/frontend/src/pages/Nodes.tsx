@@ -27,6 +27,10 @@ function nodePhase(node: Node): { phase: string; label?: string; detail?: string
   if (node.specification.is_cordoned) {
     return { phase: "cordoned", label: "Cordoned", detail: sentence(phase) };
   }
+  const down = membersDown(node);
+  if (down.length > 0) {
+    return { phase: "degraded", label: "Degraded", detail: `${down.join(", ")} down` };
+  }
   return { phase };
 }
 
@@ -44,6 +48,24 @@ function storeSummary(node: Node): string | undefined {
   return `${state} · ${store.elections_started} elections, ${store.leader_changes} leader changes, ${store.leaderless_seconds} s without a leader`;
 }
 
+function underlaySummary(node: Node): string | undefined {
+  const underlay = node.status.underlay;
+  if (!underlay) {
+    return undefined;
+  }
+  const vlan = underlay.vlan ? `, VLAN ${underlay.vlan}` : "";
+  const bond = underlay.bond
+    ? ` · ${underlay.bond.mode}: ${underlay.bond.members
+        .map((member) => `${member.name} ${member.has_link ? "up" : "down"}`)
+        .join(", ")}`
+    : "";
+  return `${underlay.interface}${vlan}${bond}`;
+}
+
+function membersDown(node: Node): string[] {
+  return (node.status.underlay?.bond?.members ?? []).filter((member) => !member.has_link).map((member) => member.name);
+}
+
 function setCordoned(node: Node, isCordoned: boolean): Promise<unknown> {
   return update(clusterScope("nodes"), node.metadata.name, { ...node.specification, is_cordoned: isCordoned }, node.metadata.generation);
 }
@@ -57,6 +79,11 @@ function NodeDetail({ node, onClose }: { node: Node; onClose: () => void }) {
           {boot.refused.reason}
         </Notification>
       )}
+      {membersDown(node).length > 0 && (
+        <Notification severity="caution" title="A bond member is down">
+          {membersDown(node).join(", ")} lost its link; the node runs on the other members.
+        </Notification>
+      )}
       {boot?.fallen_back_from && (
         <Notification severity="caution" title="Fell back">
           The node could not confirm {boot.fallen_back_from.version} and booted its previous image again.
@@ -68,6 +95,7 @@ function NodeDetail({ node, onClose }: { node: Node; onClose: () => void }) {
           { label: "Roles", value: (node.specification.roles ?? []).join(", ") },
           { label: "Zone", value: node.specification.zone },
           { label: "Underlay", value: node.status.underlay_address },
+          { label: "Interfaces", value: underlaySummary(node) },
           { label: "CPU baseline", value: node.status.cpu_baseline },
           { label: "Capacity", value: node.status.capacity ? `${node.status.capacity.cpu_count} vCPU, ${mebibytes(node.status.capacity.memory_mebibytes)}` : undefined },
           { label: "Software", value: node.status.software_version },

@@ -26,6 +26,7 @@ pub mod storage;
 pub mod store;
 pub mod subscription;
 pub mod tools;
+pub mod underlay_links;
 pub mod watchdog;
 
 pub use audit::{AuditEntry, AuditLog, AuditOutcome, AuditSinkDelivery, AuditSinks, SequencedAuditEntry};
@@ -71,4 +72,5 @@ pub use store::{
 };
 pub use subscription::{CoreConnection, SliceChange, SliceChanges, SliceRecord};
 pub use tools::ExternalTool;
+pub use underlay_links::UnderlayLinks;
 pub use watchdog::Watchdog;

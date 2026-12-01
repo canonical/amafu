@@ -176,8 +176,22 @@ export type Node = ClusterObject<
     boot?: BootReport;
     store?: StoreHealth;
     holds_cluster_address?: boolean;
+    underlay?: UnderlayReport;
   }
 >;
+
+export interface BondMemberReport {
+  name: string;
+  mac: string;
+  has_link: boolean;
+  speed_megabits?: number;
+}
+
+export interface UnderlayReport {
+  interface: string;
+  vlan?: number;
+  bond?: { mode: string; members: BondMemberReport[] };
+}
 
 export type Durability = { type: "copies"; count: number } | { type: "erasure-coded"; data: number; parity: number };
 

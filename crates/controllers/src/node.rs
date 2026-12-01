@@ -8,13 +8,13 @@ use amafu_domain::features::Feature;
 use amafu_domain::kinds::cluster_version::{ClusterVersion, cluster_version_name};
 use amafu_domain::kinds::node::{
     BootReport, CpuBaseline, LeaseHealth, Node, NodeCapacity, NodePhase, NodeRole, NodeSpecification,
-    NodeStatus, StoreHealth,
+    NodeStatus, StoreHealth, UnderlayReport,
 };
 use amafu_domain::{Change, NodeName, Object, ObjectId, ObjectName, ObjectReference, ZoneName};
 use amafu_interfaces::objects::{apply, get, remove};
 use amafu_interfaces::{
     ActionError, BootSlots, Clock, ClusterAddressClaim, ConsensusMembership, Consistency, NodeLeaseState,
-    Store,
+    Store, UnderlayLinks,
 };
 use amafu_reconciler::{Controller, KeyMapping, WatchedKind};
 use time::OffsetDateTime;
@@ -39,6 +39,7 @@ pub struct LocalReport {
     pub store: Option<StoreHealth>,
     pub holds_cluster_address: bool,
     pub lease: Option<LeaseHealth>,
+    pub underlay: Option<UnderlayReport>,
 }
 
 impl NodeIdentity {
@@ -56,6 +57,7 @@ impl NodeIdentity {
             last_heartbeat: Some(now),
             boot: report.boot,
             lease: report.lease,
+            underlay: report.underlay,
         }
     }
 
@@ -77,12 +79,28 @@ pub struct NodeController {
     consensus: Option<Arc<dyn ConsensusMembership>>,
     cluster_address: Option<Arc<dyn ClusterAddressClaim>>,
     lease: Option<NodeLeaseState>,
+    underlay: Option<Arc<dyn UnderlayLinks>>,
 }
 
 impl NodeController {
     #[must_use]
     pub fn new(identity: NodeIdentity, store: Arc<dyn Store>, clock: Arc<dyn Clock>) -> Self {
-        Self { identity, store, clock, boot_slots: None, consensus: None, cluster_address: None, lease: None }
+        Self {
+            identity,
+            store,
+            clock,
+            boot_slots: None,
+            consensus: None,
+            cluster_address: None,
+            lease: None,
+            underlay: None,
+        }
+    }
+
+    #[must_use]
+    pub fn with_underlay(mut self, underlay: Option<Arc<dyn UnderlayLinks>>) -> Self {
+        self.underlay = underlay;
+        self
     }
 
     #[must_use]
@@ -119,6 +137,7 @@ impl NodeController {
             store: self.consensus.as_ref().and_then(|consensus| consensus.health()),
             holds_cluster_address: self.cluster_address.as_ref().is_some_and(|claim| claim.holds()),
             lease: self.lease.as_ref().and_then(NodeLeaseState::renewal_health),
+            underlay: self.underlay.as_ref().and_then(|underlay| underlay.report()),
         }
     }
 
@@ -151,7 +170,7 @@ pub struct NodeObservation {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NodeAction {
     Register(NodeSpecification),
-    ReportReady { observed_generation: u64, status: NodeStatus },
+    ReportReady { observed_generation: u64, status: Box<NodeStatus> },
     Remove,
 }
 
@@ -181,7 +200,7 @@ pub fn plan_node(observation: &NodeObservation) -> Vec<NodeAction> {
     if is_current {
         return Vec::new();
     }
-    vec![NodeAction::ReportReady { observed_generation: node.metadata.generation, status: current }]
+    vec![NodeAction::ReportReady { observed_generation: node.metadata.generation, status: Box::new(current) }]
 }
 
 impl Controller for NodeController {
@@ -245,8 +264,12 @@ impl Controller for NodeController {
                 apply::<Node>(store, &reference, change).await?;
             }
             NodeAction::ReportReady { observed_generation, status } => {
-                apply::<Node>(store, &reference, Change::UpdateStatus { observed_generation, status })
-                    .await?;
+                apply::<Node>(
+                    store,
+                    &reference,
+                    Change::UpdateStatus { observed_generation, status: *status },
+                )
+                .await?;
             }
             NodeAction::Remove => remove::<Node>(store, &reference).await?,
         }
@@ -348,7 +371,10 @@ mod tests {
         let actions = plan_node(&observed(&identity, Some(node), at(5)));
         assert_eq!(
             actions,
-            vec![NodeAction::ReportReady { observed_generation: 1, status: ready(&identity, at(5)) }]
+            vec![NodeAction::ReportReady {
+                observed_generation: 1,
+                status: Box::new(ready(&identity, at(5)))
+            }]
         );
     }
 
@@ -367,7 +393,10 @@ mod tests {
         let report = LocalReport { store: Some(unsettled), ..LocalReport::default() };
         let actions = plan_node(&NodeObservation { report, ..observed(&identity, Some(node), at(2)) });
         let reported = NodeStatus { store: Some(unsettled), ..ready(&identity, at(2)) };
-        assert_eq!(actions, vec![NodeAction::ReportReady { observed_generation: 1, status: reported }]);
+        assert_eq!(
+            actions,
+            vec![NodeAction::ReportReady { observed_generation: 1, status: Box::new(reported) }]
+        );
     }
 
     #[test]
@@ -377,7 +406,10 @@ mod tests {
         let actions = plan_node(&observed(&identity, Some(node), at(10)));
         assert_eq!(
             actions,
-            vec![NodeAction::ReportReady { observed_generation: 1, status: ready(&identity, at(10)) }]
+            vec![NodeAction::ReportReady {
+                observed_generation: 1,
+                status: Box::new(ready(&identity, at(10)))
+            }]
         );
     }
 

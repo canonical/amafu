@@ -52,7 +52,7 @@ use amafu_interfaces::{
     AuditEntry, AuditLog, BootSlots, Clock, ClusterAddressClaim, ConsensusMembership, CoreConnection,
     Datapath, Fence, GuestAgents, Hypervisor, ImageStore, Leases, LocalServices, NoClusterAddress,
     NodeLeaseAuthority, NodeLeaseState, NotAVoter, RandomIdentifiers, SequencedAuditEntry, Storage, Store,
-    StoreError, Watchdog,
+    StoreError, UnderlayLinks, Watchdog,
 };
 use amafu_interfaces::{FixedImageCatalog, ImageCatalog, KubernetesPlatform};
 use amafu_juju_client::WebSocketJuju;
@@ -991,6 +991,16 @@ fn fenced_by_lease(services: &Services, node: &NodeName, lease: &NodeLeaseState)
     }
 }
 
+async fn underlay_links(configuration: &NodeConfiguration) -> anyhow::Result<Option<Arc<dyn UnderlayLinks>>> {
+    let Some(network) = configuration.network.as_ref().filter(|network| network.is_layered()) else {
+        return Ok(None);
+    };
+    let interface = amafu_network::bring_up_underlay(Some(network)).await?;
+    let links: Arc<dyn UnderlayLinks> =
+        Arc::new(amafu_network::inspection::SysfsUnderlay::new(network, interface));
+    Ok(Some(links))
+}
+
 pub async fn run(configuration: NodeConfiguration, boot: Option<BootServices>) -> anyhow::Result<()> {
     let directories = &configuration.directories;
     for directory in
@@ -1053,7 +1063,8 @@ pub async fn run(configuration: NodeConfiguration, boot: Option<BootServices>) -
     )
     .with_consensus(Arc::clone(&node_services.consensus))
     .with_cluster_address(Arc::clone(&cluster_address))
-    .with_lease(lease.clone());
+    .with_lease(lease.clone())
+    .with_underlay(underlay_links(&configuration).await?);
     if let Some(boot_slots) = boot_slots {
         node = node.with_boot_slots(Arc::clone(&boot_slots));
         let role = BootSlotRole {

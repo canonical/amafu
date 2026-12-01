@@ -274,6 +274,44 @@ pub struct NodeStatus {
     pub storage_address: Option<Ipv4Addr>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lease: Option<LeaseHealth>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub underlay: Option<UnderlayReport>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct UnderlayReport {
+    pub interface: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vlan: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bond: Option<BondReport>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct BondReport {
+    pub mode: String,
+    pub members: Vec<BondMemberReport>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct BondMemberReport {
+    pub name: String,
+    pub mac: String,
+    pub has_link: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed_megabits: Option<u32>,
+}
+
+impl UnderlayReport {
+    #[must_use]
+    pub fn members_down(&self) -> Vec<&str> {
+        self.bond
+            .iter()
+            .flat_map(|bond| bond.members.iter())
+            .filter(|member| !member.has_link)
+            .map(|member| member.name.as_str())
+            .collect()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]

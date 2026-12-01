@@ -4,6 +4,7 @@ pub mod datapath;
 pub mod dhcp;
 pub mod dns;
 pub mod floating;
+pub mod inspection;
 pub mod links;
 pub mod metadata;
 pub mod nftables;
