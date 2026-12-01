@@ -46,7 +46,11 @@ fn run(tool: &ExternalTool, arguments: &[String]) -> Result<(), DiskError> {
         return Ok(());
     }
     Err(DiskError::Tool {
-        tool: format!("{} {}", tool.program.display(), arguments.first().cloned().unwrap_or_default()),
+        tool: format!(
+            "{} {}",
+            tool.program.display(),
+            arguments.iter().take(2).cloned().collect::<Vec<_>>().join(" ")
+        ),
         output: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
     })
 }

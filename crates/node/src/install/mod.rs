@@ -107,6 +107,14 @@ fn stage_name(stage: Stage) -> &'static str {
     }
 }
 
+fn keep_failure(logs: &Path, error: &anyhow::Error) {
+    let written = std::fs::create_dir_all(logs)
+        .and_then(|()| std::fs::write(logs.join("install-failure.txt"), format!("{error:#}\n")));
+    if let Err(write_error) = written {
+        tracing::warn!(%write_error, "the failure cannot be written to the stick");
+    }
+}
+
 fn unattended(answers: &Answers, image: &VerifiedImage) -> anyhow::Result<()> {
     say("installing from the answer file on the stick");
     let device = write_disk(answers, image, &mut |stage| say(stage_name(stage)))?;
@@ -119,13 +127,26 @@ async fn install(media: InstallMedia) -> anyhow::Result<()> {
     let image = media.verify()?;
     say(&format!("image {} is signed and intact", image.image.version));
     if let Some(answers) = Answers::load(&media.answers())? {
-        return tokio::task::spawn_blocking(move || unattended(&answers, &image)).await?;
+        let logs = media.logs();
+        return tokio::task::spawn_blocking(move || {
+            let outcome = unattended(&answers, &image);
+            if let Err(error) = &outcome {
+                keep_failure(&logs, error);
+            }
+            outcome
+        })
+        .await?;
     }
     let facts = machine::facts(&image).await;
     let answers_path = media.answers();
+    let logs = media.logs();
     let installer: console::Installer = Arc::new(move |answers: &Answers, report: &mut dyn FnMut(Stage)| {
         answers.save(&answers_path)?;
-        write_disk(answers, &image, report)
+        let outcome = write_disk(answers, &image, report);
+        if let Err(error) = &outcome {
+            keep_failure(&logs, error);
+        }
+        outcome
     });
     tokio::task::spawn_blocking(move || console::run_wizard(facts, &installer)).await??;
     Ok(())

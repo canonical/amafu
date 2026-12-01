@@ -5,7 +5,7 @@ use crate::style::{Line, Span, Style};
 pub const WIDTH: usize = 80;
 pub const HEIGHT: usize = 24;
 const BODY_ROWS: usize = HEIGHT - 4;
-const INNER: usize = WIDTH - 4;
+pub const INNER: usize = WIDTH - 4;
 const RESET: &str = "\x1b[0m";
 
 #[derive(Debug, Clone, PartialEq, Eq)]

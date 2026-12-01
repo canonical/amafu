@@ -754,7 +754,7 @@ impl Wizard {
         };
         if let Some((message, style)) = &self.message {
             body.push(Line::default());
-            body.push(Line::styled(message.clone(), *style));
+            body.extend(Line::wrapped(message, render::INNER, *style));
         }
         let keys = match self.screen {
             Screen::Welcome => "[Enter] continue",
