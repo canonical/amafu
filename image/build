@@ -160,9 +160,22 @@ for line in (modules_root / "modules.dep").read_text().splitlines():
     dependencies[module] = needed.split()
 by_name = {key(Path(module).name.split(".ko")[0]): module for module in dependencies}
 built_in = {key(Path(line).name.split(".ko")[0]) for line in (modules_root / "modules.builtin").read_text().split()}
+loaded_first = {}
+for line in (modules_root / "modules.softdep").read_text().splitlines():
+    words = line.split()
+    if len(words) < 3 or words[0] != "softdep":
+        continue
+    names = []
+    taking = False
+    for word in words[2:]:
+        if word.endswith(":"):
+            taking = word == "pre:"
+        elif taking and key(word) in by_name and key(word) not in built_in:
+            names.append(by_name[key(word)])
+    loaded_first.setdefault(by_name.get(key(words[1])), []).extend(names)
 
 def closure(module, ordered):
-    for dependency in dependencies[module]:
+    for dependency in loaded_first.get(module, []) + dependencies[module]:
         closure(dependency, ordered)
     if module not in ordered:
         ordered.append(module)
