@@ -3,7 +3,7 @@ use std::time::Duration;
 use axum::Json;
 use axum::extract::{Query, State};
 use axum::http::header::{CONTENT_TYPE, HOST, LOCATION, SET_COOKIE};
-use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use bytes::Bytes;
 use serde::{Deserialize, Serialize};
@@ -140,8 +140,16 @@ fn failed_sign_in(message: &str) -> Response {
     page_going_to(&format!("/?sign-in-error={}", percent_encoded(message)), Response::default())
 }
 
-pub(crate) async fn start_oidc(State(state): State<DashboardState>, headers: HeaderMap) -> Response {
-    let Some(host) = headers.get(HOST).and_then(|host| host.to_str().ok()) else {
+pub(crate) async fn start_oidc(
+    State(state): State<DashboardState>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    let host = uri
+        .authority()
+        .map(ToString::to_string)
+        .or_else(|| headers.get(HOST).and_then(|host| host.to_str().ok()).map(str::to_owned));
+    let Some(host) = host else {
         return refusal(StatusCode::BAD_REQUEST, "the request names no host");
     };
     let redirect_uri = format!("https://{host}{CALLBACK_PATH}");
