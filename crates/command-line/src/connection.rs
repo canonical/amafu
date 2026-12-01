@@ -30,7 +30,21 @@ impl ConnectionArguments {
         self.certificate_authority.as_ref()
     }
 
+    #[must_use]
+    pub fn endpoint(&self) -> &str {
+        &self.endpoint
+    }
+
+    pub fn anonymous_client(&self) -> anyhow::Result<ApiClient> {
+        self.client_with(None)
+    }
+
     pub fn client(&self) -> anyhow::Result<ApiClient> {
+        let token = self.token.clone().or_else(|| crate::login::stored_token(&self.endpoint));
+        self.client_with(token)
+    }
+
+    fn client_with(&self, token: Option<String>) -> anyhow::Result<ApiClient> {
         let certificate_authority = self
             .certificate_authority
             .as_ref()
@@ -46,7 +60,7 @@ impl ConnectionArguments {
                     .map(|transport| Arc::new(transport) as Arc<dyn Transport>)
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let client = ApiClient::new(Arc::new(FailoverTransport::new(transports)), self.token.clone());
+        let client = ApiClient::new(Arc::new(FailoverTransport::new(transports)), token);
         Ok(match &self.project {
             Some(project) => client.in_project(project.clone()),
             None => client,

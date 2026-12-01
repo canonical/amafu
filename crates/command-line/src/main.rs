@@ -13,6 +13,7 @@ mod inspection;
 mod install;
 mod juju;
 mod kubernetes;
+mod login;
 mod network;
 mod node;
 mod operation;
@@ -106,6 +107,10 @@ enum Command {
     Dashboard(dashboard::DashboardCommand),
     #[command(subcommand, about = "Set the address the dashboard and the API answer on")]
     ClusterAddress(cluster_address::ClusterAddressCommand),
+    #[command(about = "Sign in with a password or the identity provider, and keep an expiring token")]
+    Login(login::LoginArguments),
+    #[command(about = "Forget the token kept by amafu login")]
+    Logout,
 }
 
 async fn run(arguments: Arguments) -> anyhow::Result<()> {
@@ -115,6 +120,11 @@ async fn run(arguments: Arguments) -> anyhow::Result<()> {
         Command::Dashboard(command) => {
             return dashboard::run(command, arguments.connection.certificate_authority()).await;
         }
+        Command::Login(login) => {
+            let client = arguments.connection.anonymous_client()?;
+            return login::run(&client, arguments.connection.endpoint(), login).await;
+        }
+        Command::Logout => return login::log_out(),
         command => command,
     };
     let client = arguments.connection.client()?;
@@ -146,7 +156,11 @@ async fn run(arguments: Arguments) -> anyhow::Result<()> {
         Command::SshKey(command) => ssh_key::run(&client, command, arguments.output).await,
         Command::SshKeyGroup(command) => ssh_key::run_group(&client, command, arguments.output).await,
         Command::ClusterAddress(command) => cluster_address::run(&client, command, arguments.output).await,
-        Command::Install(_) | Command::Release(_) | Command::Dashboard(_) => Ok(()),
+        Command::Install(_)
+        | Command::Release(_)
+        | Command::Dashboard(_)
+        | Command::Login(_)
+        | Command::Logout => Ok(()),
     }
 }
 
