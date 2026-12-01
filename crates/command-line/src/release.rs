@@ -13,6 +13,11 @@ pub enum ReleaseCommand {
         #[arg(long, help = "Where to keep the private key")]
         private_key: PathBuf,
     },
+    #[command(about = "Print the public half of a signing key, as clusters and installer sticks trust it")]
+    PublicKey {
+        #[arg(long)]
+        private_key: PathBuf,
+    },
     #[command(about = "Sign a node image bundle and print its manifest")]
     Sign {
         #[arg(long)]
@@ -44,6 +49,13 @@ pub fn run(command: ReleaseCommand) -> anyhow::Result<()> {
         ReleaseCommand::CreateKey { private_key } => {
             let (key, document) = ImageSigningKey::generate()?;
             write_private(&private_key, &document)?;
+            crate::output::emit_line(key.public_key_hexadecimal())?;
+            Ok(())
+        }
+        ReleaseCommand::PublicKey { private_key } => {
+            let key = ImageSigningKey::from_pkcs8(
+                &std::fs::read(&private_key).with_context(|| format!("reading {}", private_key.display()))?,
+            )?;
             crate::output::emit_line(key.public_key_hexadecimal())?;
             Ok(())
         }
