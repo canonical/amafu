@@ -454,7 +454,12 @@ impl NodeConfiguration {
         let staged = path.with_extension("yaml.new");
         std::fs::write(&staged, text)?;
         std::fs::File::open(&staged)?.sync_all()?;
-        std::fs::rename(staged, path)
+        std::fs::rename(staged, path)?;
+        std::fs::File::open(path)?.sync_all()?;
+        if let Some(directory) = path.parent() {
+            std::fs::File::open(directory)?.sync_all()?;
+        }
+        Ok(())
     }
 
     #[must_use]
