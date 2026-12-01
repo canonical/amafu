@@ -95,7 +95,18 @@ fn fail_as_process_one(error: &anyhow::Error) -> ExitCode {
     }
 }
 
+fn report_panics_in_kernel_log() {
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |panic| {
+        if let Ok(mut kernel_log) = std::fs::OpenOptions::new().write(true).open("/dev/kmsg") {
+            let _ = std::io::Write::write_all(&mut kernel_log, format!("amafu-node: {panic}\n").as_bytes());
+        }
+        default_hook(panic);
+    }));
+}
+
 fn process_one_runtime() -> anyhow::Result<tokio::runtime::Runtime> {
+    report_panics_in_kernel_log();
     amafu_system::mount_essential_filesystems()?;
     Ok(runtime()?)
 }
