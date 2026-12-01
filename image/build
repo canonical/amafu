@@ -138,6 +138,59 @@ stage_modules() {
     done < <(resolve_modules "${list}")
 }
 
+stage_hardware_drivers() {
+    local target="$1"
+    local modules_root="${cache}/extracted/usr/lib/modules/${kernel_release}"
+    mkdir -p "${target}"
+    python3 - "${modules_root}" "${image_directory}/hardware-modules" "${target}" <<'PYTHON'
+import shutil
+import sys
+from pathlib import Path
+
+modules_root = Path(sys.argv[1])
+wanted = [line.strip() for line in Path(sys.argv[2]).read_text().splitlines() if line.strip()]
+target = Path(sys.argv[3])
+
+def key(name):
+    return name.replace("-", "_")
+
+dependencies = {}
+for line in (modules_root / "modules.dep").read_text().splitlines():
+    module, _, needed = line.partition(":")
+    dependencies[module] = needed.split()
+by_name = {key(Path(module).name.split(".ko")[0]): module for module in dependencies}
+built_in = {key(Path(line).name.split(".ko")[0]) for line in (modules_root / "modules.builtin").read_text().split()}
+
+def closure(module, ordered):
+    for dependency in dependencies[module]:
+        closure(dependency, ordered)
+    if module not in ordered:
+        ordered.append(module)
+    return ordered
+
+staged = {}
+for name in wanted:
+    if key(name) in built_in:
+        continue
+    if key(name) not in by_name:
+        sys.exit(f"the kernel has no module named {name}")
+    for module in closure(by_name[key(name)], []):
+        staged[module] = [Path(dependency).name for dependency in closure(module, [])[:-1]]
+
+with open(target / "drivers", "w") as drivers:
+    for module, order in staged.items():
+        shutil.copy(modules_root / module, target / Path(module).name)
+        drivers.write(" ".join([Path(module).name, *order]) + "\n")
+
+files = {key(Path(module).name.split(".ko")[0]): Path(module).name for module in staged}
+with open(target / "aliases", "w") as aliases:
+    for line in (modules_root / "modules.alias").read_text().splitlines():
+        words = line.split()
+        if len(words) == 3 and words[0] == "alias" and key(words[2]) in files:
+            aliases.write(f"{words[1]} {files[key(words[2])]}\n")
+PYTHON
+}
+
 stage_libraries() {
     local executable="$1"
     local root="$2"
@@ -205,6 +258,7 @@ stage_root() {
         stage_libraries "${tool}" "${staging}"
     done
     stage_modules "${image_directory}/early-modules" "${staging}" early-load-order
+    stage_hardware_drivers "${staging}/usr/lib/amafu/hardware"
     stage_modules "${image_directory}/modules" "${staging}" load-order "${boot_staging}/modules"
     stage_modules "${image_directory}/watchdog-modules" "${staging}" watchdog-load-order "${boot_staging}/modules"
     stage_node_tools
