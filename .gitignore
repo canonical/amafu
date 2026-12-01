@@ -31,3 +31,4 @@ node_modules
 /stage/
 /prime/
 *.snap
+/dist
