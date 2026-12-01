@@ -196,3 +196,171 @@ body.amafu-page > main {
     display: none;
   }
 }
+
+.landing h2 {
+  margin-bottom: 1.5rem;
+}
+
+.landing-hero {
+  padding: 3rem 0 2.5rem;
+  border-bottom: 1px solid #e5e5e5;
+}
+
+.landing-hero .row {
+  align-items: center;
+}
+
+.landing-lead {
+  font-size: 1.25rem;
+  line-height: 1.6;
+  max-width: 34rem;
+}
+
+.landing-section {
+  padding: 3rem 0 1.5rem;
+}
+
+.landing-steps .col-4 {
+  display: flex;
+  flex-direction: column;
+}
+
+.landing-step__number {
+  width: 2rem;
+  height: 2rem;
+  border-radius: 50%;
+  background: #e95420;
+  color: #fff;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 0.75rem;
+}
+
+.landing-steps p {
+  min-height: 4.5rem;
+}
+
+.landing-step__image {
+  display: block;
+  width: 100%;
+  aspect-ratio: 832 / 512;
+  object-fit: cover;
+  object-position: top left;
+  border: 1px solid #d9d9d9;
+  border-radius: 3px;
+  background: #121214;
+}
+
+.landing-compare {
+  background: #f7f7f7;
+  margin-top: 2rem;
+  padding-bottom: 3rem;
+}
+
+.landing-compare__text p {
+  max-width: 30rem;
+}
+
+.landing-diagrams {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 1.5rem;
+}
+
+.landing-diagrams figure {
+  margin: 0;
+}
+
+.landing-diagrams svg {
+  width: 100%;
+  height: auto;
+  font-family: inherit;
+  font-size: 13px;
+  fill: #111;
+}
+
+.landing-diagram__caption {
+  font-weight: 600;
+  font-size: 15px;
+}
+
+.landing-diagram__strong {
+  font-family: "Ubuntu Mono", monospace;
+  font-size: 26px;
+  font-weight: 600;
+  fill: #e95420;
+}
+
+.landing-reasons h3 {
+  margin-bottom: 0.4rem;
+  padding-top: 0;
+}
+
+.landing-reasons p {
+  color: #555;
+}
+
+.landing-cta {
+  background: #262626;
+  color: #fff;
+  padding: 3rem 0;
+  margin-top: 2rem;
+}
+
+.landing-cta h2 {
+  margin-bottom: 0.5rem;
+}
+
+.landing-cta p {
+  color: #cfcfcf;
+}
+
+.landing-cta .row {
+  align-items: center;
+}
+
+.landing-cta__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  justify-content: flex-end;
+}
+
+.landing-cta__actions .p-button,
+.landing-cta__actions .p-button--positive {
+  margin: 0;
+}
+
+.landing-cta .p-button {
+  background: transparent;
+  color: #fff;
+  border-color: #fff;
+}
+
+@media (max-width: 619px) {
+  .landing-hero {
+    padding-top: 2rem;
+  }
+
+  .landing-diagrams {
+    grid-template-columns: 1fr;
+  }
+
+  .landing-steps p {
+    min-height: 0;
+  }
+
+  .landing-steps .col-4 {
+    margin-bottom: 2.5rem;
+  }
+
+  .landing-reasons .col-3 {
+    margin-bottom: 1rem;
+  }
+
+  .landing-cta__actions {
+    justify-content: flex-start;
+  }
+}

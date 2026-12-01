@@ -16,10 +16,12 @@ const SITE_CSS: &str = include_str!("../../assets/website/site.css");
 const SITE_JS: &str = include_str!("../../assets/website/site.js");
 const LOGO: &str = include_str!("../../assets/logo.svg");
 const ICON: &str = include_str!("../../assets/icon.svg");
-const SHOTS: [(&str, &[u8]); 3] = [
-    ("overview.png", include_bytes!("../../assets/website/shots/overview.png")),
-    ("vms.png", include_bytes!("../../assets/website/shots/vms.png")),
-    ("containers.png", include_bytes!("../../assets/website/shots/containers.png")),
+const SHOTS: [(&str, &str, &[u8]); 5] = [
+    ("overview.png", "image/png", include_bytes!("../../assets/website/shots/overview.png")),
+    ("vms.png", "image/png", include_bytes!("../../assets/website/shots/vms.png")),
+    ("containers.png", "image/png", include_bytes!("../../assets/website/shots/containers.png")),
+    ("installer-tour.gif", "image/gif", include_bytes!("../../assets/website/shots/installer-tour.gif")),
+    ("join-invitation.png", "image/png", include_bytes!("../../assets/website/shots/join-invitation.png")),
 ];
 const FONTS: [(&str, &[u8]); 3] = [
     ("ubuntu.woff2", include_bytes!("../../assets/fonts/ubuntu.woff2")),
@@ -51,9 +53,12 @@ async fn font(Path(name): Path<String>) -> axum::response::Response {
 }
 
 async fn shot(Path(name): Path<String>) -> axum::response::Response {
-    match SHOTS.iter().find(|(file, _)| *file == name) {
-        Some((_, contents)) => (
-            [(axum::http::header::CONTENT_TYPE, "image/png"), (axum::http::header::CACHE_CONTROL, IMMUTABLE)],
+    match SHOTS.iter().find(|(file, _, _)| *file == name) {
+        Some((_, content_type, contents)) => (
+            [
+                (axum::http::header::CONTENT_TYPE, *content_type),
+                (axum::http::header::CACHE_CONTROL, IMMUTABLE),
+            ],
             *contents,
         )
             .into_response(),

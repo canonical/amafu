@@ -42,6 +42,8 @@ struct ReleaseItem {
     image_sha256: String,
     manifest_sha256: String,
     image_size: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    installer_size: Option<u64>,
     downloads: DownloadLinks,
 }
 
@@ -189,6 +191,11 @@ fn item(release: &ReleaseSource) -> ReleaseItem {
             .and_then(|path| cached_hash(path).ok())
             .unwrap_or_default(),
         image_size: release.image_size,
+        installer_size: release
+            .installer
+            .as_ref()
+            .and_then(|path| path.metadata().ok())
+            .map(|metadata| metadata.len()),
         downloads: DownloadLinks {
             image: format!("/downloads/{}/{}/{}/image", release.track, release.version, release.arch),
             manifest: format!("/downloads/{}/{}/{}/manifest", release.track, release.version, release.arch),

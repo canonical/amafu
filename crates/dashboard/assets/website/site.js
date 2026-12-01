@@ -30,9 +30,9 @@
         if (!latest || !latest.downloads.installer) {
           return;
         }
+        var megabytes = Math.round((latest.installerSize || 0) / 1000000);
         line.innerHTML = 'Release <strong>' + escapeHtml(latest.version) + '</strong>, published ' +
-          escapeHtml(latest.publishedAt.slice(0, 10)) + '. Write it to a stick, boot a machine from it, and answer seven questions. ' +
-          '<a href="/images">All releases</a>';
+          escapeHtml(latest.publishedAt.slice(0, 10)) + (megabytes ? ', ' + megabytes + ' MB' : '') + '. <a href="/images">All releases</a>';
       })
       .catch(function () {});
   }
