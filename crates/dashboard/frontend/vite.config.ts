@@ -8,7 +8,7 @@ export default defineConfig({
   css: { preprocessorOptions: { scss: { quietDeps: true, silenceDeprecations: ["import", "global-builtin", "color-functions", "mixed-decls", "if-function"] } } },
   build: {
     outDir: "../assets",
-    emptyOutDir: true,
+    emptyOutDir: false,
     assetsInlineLimit: 0,
     chunkSizeWarningLimit: 2048,
     rollupOptions: {
