@@ -11,7 +11,7 @@ use amafu_interfaces::objects::{apply, get};
 use amafu_interfaces::{Clock, Consistency, Fence, MachineProvisioner, Store, TrustedImageKeys};
 use amafu_reconciler::{OperationContext, Progress, advance};
 
-use crate::cluster_address::{configure_cluster_address, issue_certificate};
+use crate::cluster_address::configure_cluster_address;
 use crate::configuration::{ClusterCredentials, api_endpoint};
 use crate::description::InstallDescription;
 use crate::journal::JournalStore;
@@ -204,7 +204,10 @@ impl InstallSession {
         let Some(address) = &self.steps.description.cluster.address else {
             return Ok(());
         };
-        let certificate = issue_certificate(&self.credentials.authority, address)
+        let certificate = self
+            .credentials
+            .authority
+            .issue_cluster_address(address.address)
             .map_err(|error| InstallError::ClusterAddress(error.to_string()))?;
         let mut attempts = 0;
         loop {

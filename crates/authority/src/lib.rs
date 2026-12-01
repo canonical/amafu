@@ -1,7 +1,8 @@
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr};
 
 use amafu_api::node_identity::{NODE_URI_PREFIX, ROLE_URI_PREFIX};
 use amafu_domain::NodeName;
+use amafu_domain::kinds::cluster_address::ClusterAddressCertificateSpecification;
 use amafu_domain::kinds::node::NodeRole;
 use rcgen::{
     BasicConstraints, CertificateParams, DistinguishedName, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer,
@@ -10,6 +11,8 @@ use rcgen::{
 use serde::{Deserialize, Serialize};
 
 pub const STATE_SERVER_NAME: &str = "amafu-state";
+
+pub const CLUSTER_ADDRESS_CERTIFICATE_NAME: &str = "amafu-cluster";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TlsIdentity {
@@ -91,6 +94,17 @@ impl CertificateAuthority {
         distinguished_name.push(DnType::CommonName, name);
         parameters.distinguished_name = distinguished_name;
         self.issue(&parameters)
+    }
+
+    pub fn issue_cluster_address(
+        &self,
+        address: Ipv4Addr,
+    ) -> Result<ClusterAddressCertificateSpecification, IssuanceError> {
+        let issued = self.issue_server(CLUSTER_ADDRESS_CERTIFICATE_NAME, &[IpAddr::V4(address)])?;
+        Ok(ClusterAddressCertificateSpecification {
+            certificate_pem: issued.certificate_pem,
+            private_key_pem: issued.private_key_pem,
+        })
     }
 }
 

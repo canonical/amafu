@@ -1,26 +1,9 @@
-use std::net::IpAddr;
-
 use amafu_api::{ApiClient, ClientError};
 use amafu_domain::Resource;
 use amafu_domain::kinds::cluster_address::{
     ClusterAddress, ClusterAddressCertificate, ClusterAddressCertificateSpecification,
     ClusterAddressSpecification, cluster_address_name,
 };
-
-use amafu_authority::{CertificateAuthority, IssuanceError};
-
-const CERTIFICATE_NAME: &str = "amafu-cluster";
-
-pub fn issue_certificate(
-    authority: &CertificateAuthority,
-    address: &ClusterAddressSpecification,
-) -> Result<ClusterAddressCertificateSpecification, IssuanceError> {
-    let issued = authority.issue_server(CERTIFICATE_NAME, &[IpAddr::V4(address.address)])?;
-    Ok(ClusterAddressCertificateSpecification {
-        certificate_pem: issued.certificate_pem,
-        private_key_pem: issued.private_key_pem,
-    })
-}
 
 async fn create_or_replace<R: Resource>(
     cluster: &ApiClient,
