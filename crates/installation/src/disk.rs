@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use amafu_interfaces::ExternalTool;
 use sha2::{Digest, Sha256};
 
-use crate::gpt;
+use crate::gpt::{self, PartitionTable};
 use crate::layout::{DiskLayout, MEBIBYTE, Partition};
 
 const BOOT_VOLUME_LABEL: &str = "AMAFU-BOOT";
@@ -104,8 +104,8 @@ impl DiskWriter {
         self.file.sync_all().map_err(|error| self.failure(error))
     }
 
-    pub fn partition(&self, layout: &DiskLayout) -> Result<(), DiskError> {
-        let written = gpt::write(&layout.table());
+    pub fn partition(&self, table: &PartitionTable) -> Result<(), DiskError> {
+        let written = gpt::write(table);
         self.file.write_all_at(&written.head, 0).map_err(|error| self.failure(error))?;
         self.file.write_all_at(&written.tail, written.tail_offset).map_err(|error| self.failure(error))?;
         self.file.sync_all().map_err(|error| self.failure(error))

@@ -10,6 +10,7 @@ pub mod media;
 use std::path::{Path, PathBuf};
 
 use crate::disk::{DiskError, DiskTools, DiskWriter, disk_bytes};
+use crate::gpt::PartitionTable;
 use crate::layout::{DiskLayout, DiskUse, LayoutError};
 use crate::media::VerifiedImage;
 
@@ -51,8 +52,9 @@ impl Installation {
         image: &VerifiedImage,
         configuration: &amafu_node_configuration::NodeConfiguration,
         report: &mut dyn FnMut(Stage),
-    ) -> Result<DiskLayout, InstallError> {
+    ) -> Result<PartitionTable, InstallError> {
         let layout = self.layout()?;
+        let table = layout.table();
         let staging = self.work.join("boot");
         report(Stage::Staging);
         esp::stage(&staging, image, configuration).map_err(InstallError::Staging)?;
@@ -60,7 +62,7 @@ impl Installation {
         report(Stage::Erasing);
         writer.erase(&layout)?;
         report(Stage::Partitioning);
-        writer.partition(&layout)?;
+        writer.partition(&table)?;
         report(Stage::Formatting);
         writer.format(&layout)?;
         report(Stage::Copying);
@@ -68,7 +70,7 @@ impl Installation {
         report(Stage::Checking);
         writer.check_boot_files(&layout, &staging, &self.work.join("read-back"))?;
         let _ = std::fs::remove_dir_all(&staging);
-        Ok(layout)
+        Ok(table)
     }
 }
 

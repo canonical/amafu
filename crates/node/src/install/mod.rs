@@ -11,15 +11,19 @@ use amafu_boot_slots::layout::booted_slot;
 use amafu_installation::answers::{Answers, ClusterAnswer};
 use amafu_installation::creation::first_member_configuration;
 use amafu_installation::disk::DiskTools;
+use amafu_installation::gpt::PartitionTable;
 use amafu_installation::media::{InstallMedia, VerifiedImage};
 use amafu_installation::{Installation, Stage};
 use amafu_interfaces::ExternalTool;
 use amafu_node_configuration::NodeConfiguration;
+use amafu_system::boot_entries::{BootEntry, LOADER_PATH, install_boot_entry};
 use amafu_system::boot_media::{INSTALLER_PARTITION_NAME, find_partition};
 use amafu_system::early_boot::{expose_boot_slot, mount_boot_partition};
 use amafu_system::modules::load_listed_modules;
 
 const INSTALL_MODE: &str = "amafu.mode=install";
+const EFIVARS: &str = "/sys/firmware/efi/efivars";
+const BOOT_ENTRY_DESCRIPTION: &str = "Amafu";
 const KERNEL_COMMAND_LINE: &str = "/proc/cmdline";
 const STICK_MOUNT: &str = "/run/amafu/esp";
 const BOOTED_SLOT_MOUNT: &str = "/run/amafu/boot/amafu";
@@ -97,8 +101,32 @@ fn write_disk(
         mke2fs: tool("mke2fs"),
         codepages: Some(Path::new(TOOLS_DIRECTORY).join("gconv")),
     };
-    installation.run(tools, image, &configuration, report)?;
+    let table = installation.run(tools, image, &configuration, report)?;
+    register_boot_entry(&table);
     Ok(installation.device.display().to_string())
+}
+
+fn register_boot_entry(table: &PartitionTable) {
+    let Some(boot) = table.partitions.first() else {
+        return;
+    };
+    let entry = BootEntry {
+        description: String::from(BOOT_ENTRY_DESCRIPTION),
+        partition_number: 1,
+        first_sector: boot.first_sector,
+        sector_count: boot.last_sector - boot.first_sector + 1,
+        partition_guid_le: boot.guid.to_bytes_le(),
+        loader_path: LOADER_PATH.to_owned(),
+    };
+    match install_boot_entry(Path::new(EFIVARS), &entry) {
+        Ok(number) => tracing::info!(
+            entry = format!("Boot{number:04X}"),
+            "the firmware starts Amafu from the disk first"
+        ),
+        Err(error) => {
+            tracing::warn!(%error, "the firmware's boot entry cannot be written; the stick can still start the disk");
+        }
+    }
 }
 
 fn stage_name(stage: Stage) -> &'static str {

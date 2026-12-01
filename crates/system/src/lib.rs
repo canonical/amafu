@@ -1,3 +1,4 @@
+pub mod boot_entries;
 pub mod boot_media;
 pub mod capabilities;
 pub mod early_boot;
