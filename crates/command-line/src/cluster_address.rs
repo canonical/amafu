@@ -5,7 +5,7 @@ use amafu_domain::kinds::cluster_address::{
     CLUSTER_ADDRESS_NAME, ClusterAddress, ClusterAddressCertificateSpecification, ClusterAddressSpecification,
 };
 use amafu_installer::InstallDirectory;
-use amafu_installer::cluster_address::{configure_cluster_address, issue_certificate};
+use amafu_installer::cluster_address::configure_cluster_address;
 use amafu_installer::configuration::ClusterCredentials;
 use anyhow::Context;
 use clap::{Args, Subcommand};
@@ -62,7 +62,7 @@ impl SetArguments {
             self.state_directory.as_ref().context("a certificate or a state directory is needed")?;
         let credentials = ClusterCredentials::load(&InstallDirectory::new(state_directory).credentials())
             .context("reading the installer's cluster credentials")?;
-        Ok(issue_certificate(&credentials.authority, address)?)
+        Ok(credentials.authority.issue_cluster_address(address.address)?)
     }
 }
 
