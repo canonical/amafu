@@ -257,7 +257,12 @@ fn start_api(
     )?));
     let tls: Arc<dyn TlsIdentities> = Arc::clone(&identities) as Arc<dyn TlsIdentities>;
     let listen = configuration.api.listen;
-    let mut application = router(state);
+    let mut application =
+        router(state).merge(crate::joining::join_router(Arc::new(crate::joining::JoinService::new(
+            Arc::clone(&services.store),
+            Arc::clone(&services.clock),
+            configuration,
+        ))));
     if let Some(identity) = &configuration.identity {
         let authenticator =
             NodeAuthenticator::new(identity.certificate_authority.as_bytes(), Arc::clone(&replica))?;
@@ -643,6 +648,19 @@ fn first_start_roles(
     settings: ReconcilerSettings,
     configuration: &NodeConfiguration,
 ) {
+    let (invitations_store, invitations_clock) = (Arc::clone(&services.store), Arc::clone(&services.clock));
+    singleton_role(
+        roles,
+        "node-invitations",
+        move |_| {
+            amafu_controllers::invitations::InvitationsController::new(
+                Arc::clone(&invitations_store),
+                Arc::clone(&invitations_clock),
+            )
+        },
+        services,
+        settings,
+    );
     let accounts_store = Arc::clone(&services.store);
     singleton_role(
         roles,
@@ -657,6 +675,18 @@ fn first_start_roles(
     crate::account_setup::setup_code_role(roles, Arc::clone(&services.store), configuration);
     if amafu_system::is_process_one() {
         crate::account_setup::recovery_role(roles, Arc::clone(&services.store));
+        crate::joining::console_codes_role(
+            roles,
+            crate::joining::ConsoleCodes {
+                store: Arc::clone(&services.store),
+                clock: Arc::clone(&services.clock),
+                node: configuration.node.name.clone(),
+                zone: configuration.node.zone.clone(),
+            },
+        );
+    }
+    if let Some(network) = &configuration.network {
+        crate::joining::discovery_role(roles, Arc::clone(&services.store), network.address.address);
     }
 }
 

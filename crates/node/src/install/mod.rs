@@ -1,4 +1,5 @@
 mod console;
+mod joining;
 mod machine;
 mod network_check;
 
@@ -20,6 +21,7 @@ use amafu_system::boot_entries::{BootEntry, LOADER_PATH, install_boot_entry};
 use amafu_system::boot_media::{INSTALLER_PARTITION_NAME, find_partition};
 use amafu_system::early_boot::{expose_boot_slot, mount_boot_partition};
 use amafu_system::modules::load_listed_modules;
+use joining::Joiner;
 
 const INSTALL_MODE: &str = "amafu.mode=install";
 const EFIVARS: &str = "/sys/firmware/efi/efivars";
@@ -78,19 +80,30 @@ async fn prepare() -> anyhow::Result<InstallMedia> {
     Ok(InstallMedia::new(STICK_MOUNT))
 }
 
-fn configuration_for(answers: &Answers, image: &VerifiedImage) -> anyhow::Result<NodeConfiguration> {
+fn configuration_for(
+    answers: &Answers,
+    image: &VerifiedImage,
+    joiner: &Joiner,
+) -> anyhow::Result<NodeConfiguration> {
     match &answers.cluster {
         ClusterAnswer::Create { .. } => Ok(first_member_configuration(answers, &image.image_keys)?),
-        ClusterAnswer::Join { .. } => anyhow::bail!("joining a cluster is not available yet"),
+        ClusterAnswer::Join { code, address } => {
+            if !joiner.is_checked() {
+                joiner.configure(&answers.network)?;
+                joiner.check(code, *address, &answers.network).map_err(|error| anyhow::anyhow!(error))?;
+            }
+            joiner.finish(&answers.node.name, &answers.network)
+        }
     }
 }
 
 fn write_disk(
     answers: &Answers,
     image: &VerifiedImage,
+    joiner: &Joiner,
     report: &mut dyn FnMut(Stage),
 ) -> anyhow::Result<String> {
-    let configuration = configuration_for(answers, image)?;
+    let configuration = configuration_for(answers, image, joiner)?;
     let installation = Installation {
         device: Path::new("/dev").join(&answers.disk.device),
         disk_use: answers.disk.disk_use(),
@@ -148,9 +161,9 @@ fn keep_failure(logs: &Path, error: &anyhow::Error) {
     }
 }
 
-fn unattended(answers: &Answers, image: &VerifiedImage) -> anyhow::Result<()> {
+fn unattended(answers: &Answers, image: &VerifiedImage, joiner: &Joiner) -> anyhow::Result<()> {
     say("installing from the answer file on the stick");
-    let device = write_disk(answers, image, &mut |stage| say(stage_name(stage)))?;
+    let device = write_disk(answers, image, joiner, &mut |stage| say(stage_name(stage)))?;
     say(&format!("Amafu {} is installed on {device}", image.image.version));
     Ok(())
 }
@@ -159,10 +172,11 @@ async fn install(media: InstallMedia) -> anyhow::Result<()> {
     say("checking the image on the stick");
     let image = media.verify()?;
     say(&format!("image {} is signed and intact", image.image.version));
+    let joiner = Joiner::new(tokio::runtime::Handle::current());
     if let Some(answers) = Answers::load(&media.answers())? {
         let logs = media.logs();
         return tokio::task::spawn_blocking(move || {
-            let outcome = unattended(&answers, &image);
+            let outcome = unattended(&answers, &image, &joiner);
             if let Err(error) = &outcome {
                 keep_failure(&logs, error);
             }
@@ -173,9 +187,10 @@ async fn install(media: InstallMedia) -> anyhow::Result<()> {
     let facts = machine::facts(&image).await;
     let answers_path = media.answers();
     let logs = media.logs();
+    let installing = joiner.clone();
     let install: console::Installer = Arc::new(move |answers: &Answers, report: &mut dyn FnMut(Stage)| {
         answers.save(&answers_path)?;
-        let outcome = write_disk(answers, &image, report);
+        let outcome = write_disk(answers, &image, &installing, report);
         if let Err(error) = &outcome {
             keep_failure(&logs, error);
         }
@@ -187,7 +202,7 @@ async fn install(media: InstallMedia) -> anyhow::Result<()> {
         check_network: Arc::new(move |network, cluster_address| {
             network_check::check_network(&runtime, network, cluster_address)
         }),
-        check_invitation: Arc::new(|_, _, _| Err(String::from("Joining a cluster is not available yet."))),
+        check_invitation: Arc::new(move |code, address, network| joiner.check(code, address, network)),
     };
     tokio::task::spawn_blocking(move || console::run_wizard(facts, &actions)).await??;
     Ok(())

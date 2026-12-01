@@ -11,6 +11,7 @@ pub mod floating_ip;
 pub mod guest_inventory;
 pub mod guest_leases;
 pub mod image;
+pub mod invitations;
 pub mod local_volume;
 pub mod lxd_identity;
 pub mod network;

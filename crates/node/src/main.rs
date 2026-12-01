@@ -10,6 +10,7 @@ mod distributed_storage;
 mod init;
 mod inspection;
 mod install;
+mod joining;
 mod restart_guard;
 mod roles;
 mod watchdog;
