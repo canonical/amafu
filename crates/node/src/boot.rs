@@ -10,7 +10,6 @@ use amafu_system::early_boot::{
 };
 use amafu_system::files::read_into_page_cache;
 use amafu_system::modules::load_listed_modules;
-use amafu_system::mount_essential_filesystems;
 
 use amafu_node_configuration::NodeConfiguration;
 
@@ -93,7 +92,6 @@ fn warm_guest_boot_files(configuration: &NodeConfiguration) {
 }
 
 pub async fn early_boot() -> anyhow::Result<(NodeConfiguration, ModuleLoading)> {
-    mount_essential_filesystems()?;
     load_listed_modules(Path::new(MODULES_DIRECTORY), Path::new(EARLY_MODULE_LIST))?;
     let boot_partition = wait_for_partition(BOOT_PARTITION_NAME).await?;
     match check_boot_partition(Path::new(BOOT_PARTITION_CHECKER), &boot_partition) {

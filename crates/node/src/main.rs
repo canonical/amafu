@@ -91,6 +91,11 @@ fn fail_as_process_one(error: &anyhow::Error) -> ExitCode {
     }
 }
 
+fn process_one_runtime() -> anyhow::Result<tokio::runtime::Runtime> {
+    amafu_system::mount_essential_filesystems()?;
+    Ok(runtime()?)
+}
+
 fn main() -> ExitCode {
     initialize_logging();
     let arguments = Arguments::parse();
@@ -107,7 +112,7 @@ fn main() -> ExitCode {
         Some(Command::Run { configuration }) => runtime().map_err(anyhow::Error::from).and_then(|runtime| {
             runtime.block_on(async { roles::run(NodeConfiguration::load(&configuration)?, None).await })
         }),
-        None if amafu_system::is_process_one() => match runtime() {
+        None if amafu_system::is_process_one() => match process_one_runtime() {
             Ok(runtime) if install::is_install_mode() => match runtime.block_on(install::run_installer()) {
                 Ok(()) => Ok(()),
                 Err(error) => return fail_as_process_one(&error),
@@ -116,7 +121,7 @@ fn main() -> ExitCode {
                 Ok(()) => Ok(()),
                 Err(error) => return fail_as_process_one(&error),
             },
-            Err(error) => return fail_as_process_one(&error.into()),
+            Err(error) => return fail_as_process_one(&error),
         },
         None => Err(anyhow::anyhow!("run as PID 1, or give a command; see --help")),
     };

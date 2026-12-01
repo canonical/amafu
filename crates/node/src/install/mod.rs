@@ -17,7 +17,6 @@ use amafu_node_configuration::NodeConfiguration;
 use amafu_system::boot_media::{INSTALLER_PARTITION_NAME, find_partition};
 use amafu_system::early_boot::{expose_boot_slot, mount_boot_partition};
 use amafu_system::modules::load_listed_modules;
-use amafu_system::mount_essential_filesystems;
 
 const INSTALL_MODE: &str = "amafu.mode=install";
 const KERNEL_COMMAND_LINE: &str = "/proc/cmdline";
@@ -65,7 +64,6 @@ async fn find_stick() -> anyhow::Result<PathBuf> {
 }
 
 async fn prepare() -> anyhow::Result<InstallMedia> {
-    mount_essential_filesystems()?;
     load_listed_modules(Path::new(MODULES_DIRECTORY), Path::new(EARLY_MODULE_LIST))?;
     let stick = find_stick().await?;
     mount_boot_partition(&stick, Path::new(STICK_MOUNT))?;
