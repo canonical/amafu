@@ -1,8 +1,8 @@
 # Installing a cluster
 
-Amafu installs from MAAS. The installer runs on a machine that reaches both MAAS and the nodes' addresses, writes
-each machine's disk through an in-memory Ubuntu, and becomes the cluster's first certificate authority (decision
-0022).
+Amafu installs from MAAS, or from a USB stick (see "Installing from a USB stick"). With MAAS, the installer runs on
+a machine that reaches both MAAS and the nodes' addresses, writes each machine's disk through an in-memory Ubuntu,
+and becomes the cluster's first certificate authority (decision 0022), which it hands to the cluster at the end.
 
 ## Get the command
 
@@ -77,8 +77,10 @@ The installer deploys core members first, then the other nodes, waits until each
 and records the image as the cluster's. It keeps a journal in the state directory: if it stops, run the same command
 again and it continues from the last finished step.
 
-The state directory holds `cluster-credentials.json`, with the cluster's certificate authority and an admin token.
-Keep it safe and readable only by you; anyone holding it administers the cluster.
+The state directory holds `cluster-credentials.json`, with the cluster's certificate authority and an install
+token that expires 6 hours after the install started. Keep it safe and readable only by you. At the end, the
+installer prints a setup code: create the first administrator with it on the dashboard (see "Accounts and signing
+in").
 
 ## Connect
 
@@ -86,7 +88,7 @@ Keep it safe and readable only by you; anyone holding it administers the cluster
 jq -r .authority.certificate_pem ~/amafu-prod-east/cluster-credentials.json > prod-east-ca.pem
 export AMAFU_ENDPOINT=https://10.0.0.50:7443,https://10.0.0.11:7443,https://10.0.0.12:7443,https://10.0.0.13:7443
 export AMAFU_CERTIFICATE_AUTHORITY=prod-east-ca.pem
-export AMAFU_TOKEN=$(jq -r .admin_token ~/amafu-prod-east/cluster-credentials.json)
+amafu login
 amafu node list
 amafu upgrade status
 ```
@@ -97,8 +99,8 @@ members, move to the next one that answers.
 ## The dashboard
 
 Core members serve the dashboard (decision 0035) on port 443 of the cluster address, and of their own addresses.
-It is part of the node image, so every upgrade upgrades it too. Users sign in with their own token; the dashboard
-can do only what they may.
+It is part of the node image, so every upgrade upgrades it too. People sign in with their own account, or with a
+token; the dashboard can do only what they may.
 
 To give a cluster an address after installing it, or to change it:
 
