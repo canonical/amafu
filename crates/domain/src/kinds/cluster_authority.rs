@@ -30,6 +30,8 @@ impl Resource for ClusterAuthority {
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ClusterAuthoritySpecification {
+    #[serde(default)]
+    pub cluster_name: String,
     pub certificate_pem: String,
     pub private_key_pem: String,
 }
@@ -70,6 +72,7 @@ mod tests {
     #[test]
     fn the_private_key_never_shows_in_debug_output() {
         let specification = ClusterAuthoritySpecification {
+            cluster_name: String::from("lab"),
             certificate_pem: String::from("-----BEGIN CERTIFICATE-----"),
             private_key_pem: String::from("-----BEGIN PRIVATE KEY----- secret"),
         };

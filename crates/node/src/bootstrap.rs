@@ -51,6 +51,7 @@ async fn write_first_records(store: &dyn Store, section: &BootstrapSection) -> a
         store,
         cluster_authority_name(),
         ClusterAuthoritySpecification {
+            cluster_name: section.cluster_name.clone(),
             certificate_pem: section.authority_certificate.clone(),
             private_key_pem: section.authority_private_key.clone(),
         },

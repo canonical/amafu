@@ -24,6 +24,7 @@ use crate::kinds::lxd_identity::LxdIdentity;
 use crate::kinds::network::Network;
 use crate::kinds::network_endpoint::NetworkEndpoint;
 use crate::kinds::node::Node;
+use crate::kinds::node_invitation::NodeInvitation;
 use crate::kinds::node_lease::NodeLease;
 use crate::kinds::operation::Operation;
 use crate::kinds::security_group::SecurityGroup;
@@ -114,7 +115,7 @@ impl KindDescriptor {
 }
 
 #[must_use]
-pub fn kinds() -> [KindDescriptor; 41] {
+pub fn kinds() -> [KindDescriptor; 42] {
     [
         KindDescriptor::of::<Node>(),
         KindDescriptor::of::<NodeLease>(),
@@ -146,6 +147,7 @@ pub fn kinds() -> [KindDescriptor; 41] {
         KindDescriptor::of::<AccountSettings>(),
         KindDescriptor::of::<OidcClientSecret>(),
         KindDescriptor::of::<AccountSetup>(),
+        KindDescriptor::of::<NodeInvitation>(),
         KindDescriptor::of::<SigningKey>(),
         KindDescriptor::of::<SshKey>(),
         KindDescriptor::of::<SshKeyGroup>(),

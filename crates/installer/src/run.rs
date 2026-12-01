@@ -221,6 +221,7 @@ impl InstallSession {
         let cluster = &self.steps.cluster;
         let failed = |error: amafu_api::ClientError| InstallError::Handover(error.to_string());
         let authority = ClusterAuthoritySpecification {
+            cluster_name: self.steps.description.cluster.name.clone(),
             certificate_pem: self.credentials.authority.certificate_pem.clone(),
             private_key_pem: self.credentials.authority.private_key_pem.clone(),
         };

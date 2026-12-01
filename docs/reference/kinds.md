@@ -34,6 +34,7 @@ Generated from the kind registry by `cargo rig reference`. Do not edit it by han
 | AccountSettings | `/v1/account-settings` | 1 | cluster | admins |
 | OidcClientSecret | `/v1/oidc-client-secrets` | 1 | cluster | admins, who can never read it back |
 | AccountSetup | `/v1/account-setups` | 1 | cluster | admins, who can never read it back |
+| NodeInvitation | `/v1/node-invitations` | 1 | cluster | admins |
 | SigningKey | `/v1/signing-keys` | 1 | cluster | admins |
 | SshKey | `/v1/ssh-keys` | 1 | project | members of the project |
 | SshKeyGroup | `/v1/ssh-key-groups` | 1 | project | members of the project |
