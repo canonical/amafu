@@ -96,15 +96,15 @@ pub fn user_subject(name: &ObjectName) -> String {
     format!("{USER_SUBJECT_PREFIX}{name}")
 }
 
-fn refused(status: StatusCode, message: &str) -> Response {
+pub(crate) fn refused(status: StatusCode, message: &str) -> Response {
     (status, Json(json!({"error": message}))).into_response()
 }
 
-fn unavailable(error: &impl std::fmt::Display) -> Response {
+pub(crate) fn unavailable(error: &impl std::fmt::Display) -> Response {
     refused(StatusCode::SERVICE_UNAVAILABLE, &error.to_string())
 }
 
-fn reference_of<R: Resource>(name: ObjectName) -> ObjectReference {
+pub(crate) fn reference_of<R: Resource>(name: ObjectName) -> ObjectReference {
     ObjectReference::of::<R>(None, name)
 }
 
@@ -177,7 +177,12 @@ async fn local_user(store: &dyn Store, username: &str) -> Option<(Object<User>, 
     Some((user, password.specification.hash))
 }
 
-async fn audit_sign_in(state: &ApiState, principal: Option<String>, role: Option<Role>, status: StatusCode) {
+pub(crate) async fn audit_sign_in(
+    state: &ApiState,
+    principal: Option<String>,
+    role: Option<Role>,
+    status: StatusCode,
+) {
     let outcome = if status.is_success() {
         AuditOutcome::Succeeded { status: status.as_u16(), generation: None }
     } else {
@@ -201,7 +206,7 @@ async fn audit_sign_in(state: &ApiState, principal: Option<String>, role: Option
     }
 }
 
-async fn issue_for(state: &ApiState, user: &Object<User>) -> Response {
+pub(crate) async fn issue_for(state: &ApiState, user: &Object<User>) -> Response {
     let Some(role) = user.specification.role else {
         return refused(StatusCode::FORBIDDEN, "this account has no role yet; ask an administrator for one");
     };
@@ -279,7 +284,7 @@ pub async fn sign_in(
     response
 }
 
-async fn create<R: Resource>(
+pub(crate) async fn create<R: Resource>(
     state: &ApiState,
     name: ObjectName,
     specification: R::Specification,

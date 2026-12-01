@@ -1,5 +1,4 @@
 use argon2::Argon2;
-use argon2::password_hash::rand_core::OsRng;
 use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
 
 pub const SMALLEST_PASSWORD_CHARACTERS: usize = 12;
@@ -27,7 +26,8 @@ pub fn check(password: &str) -> Result<(), PasswordError> {
 
 pub fn hash(password: &str) -> Result<String, PasswordError> {
     check(password)?;
-    let salt = SaltString::generate(&mut OsRng);
+    let salt = SaltString::encode_b64(uuid::Uuid::new_v4().as_bytes())
+        .map_err(|error| PasswordError::Hashing(error.to_string()))?;
     Argon2::default()
         .hash_password(password.as_bytes(), &salt)
         .map(|hashed| hashed.to_string())

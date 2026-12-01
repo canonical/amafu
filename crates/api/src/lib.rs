@@ -18,6 +18,7 @@ pub mod node_identity;
 mod node_inspection;
 pub mod node_routes;
 pub mod node_wire;
+pub mod oidc;
 mod passwords;
 mod platform_tokens;
 mod request_chain;

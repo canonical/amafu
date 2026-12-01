@@ -14,6 +14,7 @@ use crate::authentication::Authenticator;
 use crate::handlers::{create_object, delete_object, get_object, list_objects, update_object, watch_object};
 use crate::identity_provider::ProviderMonitor;
 use crate::key_directory::{self, KeyDirectory};
+use crate::oidc::{self, HttpOidcProvider, OidcProvider};
 use crate::platform_tokens;
 use crate::request_chain::{RequestContext, request_chain};
 use crate::service_accounts::{self, IssuerDirectory};
@@ -100,8 +101,29 @@ pub fn router(state: ApiState) -> Router {
         .with_state(state)
 }
 
-fn credential_routes(router: Router<ApiState>) -> Router<ApiState> {
+fn account_routes(router: Router<ApiState>) -> Router<ApiState> {
     router
+        .route(
+            "/v1/sign-in/oidc/check",
+            get(|State(state): State<ApiState>, Extension(context): Context| {
+                oidc::check(state, Arc::new(HttpOidcProvider::default()), context)
+            }),
+        )
+        .route(
+            "/v1/users/{name}/password",
+            axum::routing::put(
+                |State(state): State<ApiState>,
+                 Extension(context): Context,
+                 Path(name): Path<String>,
+                 axum::Json(request): axum::Json<accounts::NewPassword>| {
+                    accounts::set_password(state, context, name, request)
+                },
+            ),
+        )
+}
+
+fn credential_routes(router: Router<ApiState>) -> Router<ApiState> {
+    account_routes(router)
         .route("/v1/image-catalog", get(|State(state): State<ApiState>| crate::catalog::image_catalog(state)))
         .route("/v1/lxd-certificate", get(|State(state): State<ApiState>| crate::lxd::certificate(state)))
         .route(
@@ -177,17 +199,6 @@ fn credential_routes(router: Router<ApiState>) -> Router<ApiState> {
             ),
         )
         .route(
-            "/v1/users/{name}/password",
-            axum::routing::put(
-                |State(state): State<ApiState>,
-                 Extension(context): Context,
-                 Path(name): Path<String>,
-                 axum::Json(request): axum::Json<accounts::NewPassword>| {
-                    accounts::set_password(state, context, name, request)
-                },
-            ),
-        )
-        .route(
             "/v1/service-accounts/{name}/secrets/{id}",
             axum::routing::delete(
                 |State(state): State<ApiState>,
@@ -201,6 +212,9 @@ fn credential_routes(router: Router<ApiState>) -> Router<ApiState> {
 }
 
 fn public_router(state: ApiState) -> Router<ApiState> {
+    let provider: Arc<dyn OidcProvider> = Arc::new(HttpOidcProvider::default());
+    let (authorization_provider, code_provider, device_provider, token_provider) =
+        (Arc::clone(&provider), Arc::clone(&provider), Arc::clone(&provider), Arc::clone(&provider));
     let guard = Arc::new(SignInGuard::default());
     let health: Arc<dyn ProviderHealth> = ProviderMonitor::start(Arc::clone(&state.store));
     let (setup_guard, options_health) = (Arc::clone(&guard), Arc::clone(&health));
@@ -214,6 +228,25 @@ fn public_router(state: ApiState) -> Router<ApiState> {
                         accounts::sign_in(state, Arc::clone(&guard), Arc::clone(&health), request)
                     },
                 ),
+        )
+        .route(
+            "/v1/sign-in/oidc",
+            get(move |State(state): State<ApiState>, axum::extract::Query(request): axum::extract::Query<oidc::AuthorizationRequest>| {
+                oidc::authorization(state, Arc::clone(&authorization_provider), request)
+            })
+            .post(move |State(state): State<ApiState>, axum::Json(request): axum::Json<oidc::CodeSignIn>| {
+                oidc::sign_in_with_code(state, Arc::clone(&code_provider), request)
+            }),
+        )
+        .route(
+            "/v1/sign-in/device",
+            post(move |State(state): State<ApiState>| oidc::start_device(state, Arc::clone(&device_provider))),
+        )
+        .route(
+            "/v1/sign-in/device/token",
+            post(move |State(state): State<ApiState>, axum::Json(request): axum::Json<oidc::DeviceToken>| {
+                oidc::finish_device(state, Arc::clone(&token_provider), request)
+            }),
         )
         .route(
             "/v1/setup",
