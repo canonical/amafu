@@ -1,9 +1,12 @@
 use amafu_api::ApiClient;
 use amafu_domain::kinds::node::{Node, NodeRole, NodeSpecification, StoreHealth};
-use amafu_domain::{NodeName, Object};
+use amafu_domain::kinds::node_invitation::{NodeInvitation, NodeInvitationSpecification};
+use amafu_domain::{NodeName, Object, ObjectName, ZoneName};
 use clap::Subcommand;
 
 use crate::output::{OutputFormat, Table, print_structured};
+
+const INVITATION_ATTEMPTS: u32 = 5;
 
 #[derive(Subcommand)]
 pub enum NodeCommand {
@@ -32,6 +35,15 @@ pub enum NodeCommand {
         since: Option<time::OffsetDateTime>,
         #[arg(long, help = "Keep showing new lines as they are written")]
         follow: bool,
+    },
+    #[command(about = "Make a join code a new compute machine types into the installer")]
+    Invite {
+        #[arg(long, help = "The zone the new machines join")]
+        zone: Option<ZoneName>,
+        #[arg(long, default_value = "1", help = "How many machines the code joins")]
+        uses: u32,
+        #[arg(long, default_value = "24", help = "How many hours the code works")]
+        hours: u32,
     },
     #[command(about = "Cordon a node and move every VM off it")]
     Evacuate {
@@ -128,6 +140,33 @@ async fn change_roles(
     Ok(client.update::<Node>(name, &specification, Some(node.metadata.generation)).await?)
 }
 
+async fn invite(client: &ApiClient, zone: Option<ZoneName>, uses: u32, hours: u32) -> anyhow::Result<()> {
+    for _ in 0..INVITATION_ATTEMPTS {
+        let code = amafu_joining::new_code();
+        let parsed: amafu_joining::JoinCode = code.parse()?;
+        let specification = NodeInvitationSpecification {
+            password_sha256: parsed.password_hexadecimal(),
+            roles: std::collections::BTreeSet::from([NodeRole::Compute]),
+            zone: zone.clone(),
+            expires_at: time::OffsetDateTime::now_utc() + time::Duration::hours(i64::from(hours)),
+            uses,
+            shown_on: None,
+        };
+        match client.create::<NodeInvitation>(&ObjectName::new(parsed.invitation())?, &specification).await {
+            Ok(_) => {
+                println!("{code}");
+                eprintln!(
+                    "Type this code into the installer of each new machine; it joins {uses} machine(s) within {hours} hours."
+                );
+                return Ok(());
+            }
+            Err(error) if error.is_conflict() => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    anyhow::bail!("no free join code could be made; try again")
+}
+
 pub async fn run(client: &ApiClient, command: NodeCommand, format: OutputFormat) -> anyhow::Result<()> {
     match command {
         NodeCommand::List => print_nodes(&client.list::<Node>().await?, format),
@@ -140,6 +179,7 @@ pub async fn run(client: &ApiClient, command: NodeCommand, format: OutputFormat)
         NodeCommand::Logs { name, lines, since, follow } => {
             crate::inspection::node_log(client, &name, lines, since, follow, format).await
         }
+        NodeCommand::Invite { zone, uses, hours } => invite(client, zone, uses, hours).await,
         NodeCommand::Evacuate { name, wait, timeout } => {
             let wait = wait.then(|| std::time::Duration::from_secs(timeout));
             crate::operation::evacuate(client, &name, wait, format).await

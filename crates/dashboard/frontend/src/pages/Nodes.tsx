@@ -1,7 +1,8 @@
-import { ConfirmationModal, MainTable, Notification } from "@canonical/react-components";
+import { Button, ConfirmationModal, Input, MainTable, Notification } from "@canonical/react-components";
 import { useState } from "react";
 
-import { update } from "../cluster/client";
+import { create, update } from "../cluster/client";
+import { newJoinCode } from "../cluster/joinCodes";
 import type { Node } from "../cluster/kinds";
 import { startEvacuation } from "../cluster/operations";
 import { clusterScope } from "../cluster/scopes";
@@ -10,7 +11,7 @@ import Command from "../components/Command";
 import IconAction from "../components/IconAction";
 import Meter from "../components/Meter";
 import PageHeader from "../components/PageHeader";
-import Panel from "../components/Panel";
+import Panel, { SubmitFooter } from "../components/Panel";
 import SearchHeader, { matches } from "../components/SearchHeader";
 import Status from "../components/Status";
 import SubjectLink from "../components/SubjectLink";
@@ -147,6 +148,57 @@ function EvacuateConfirmation({ node, onClose }: { node: Node; onClose: () => vo
   );
 }
 
+const INVITATIONS = clusterScope("node-invitations");
+
+function AddMachinePanel({ onClose }: { onClose: () => void }) {
+  const [zone, setZone] = useState("");
+  const [uses, setUses] = useState("1");
+  const [hours, setHours] = useState("24");
+  const [code, setCode] = useState<string | null>(null);
+  const { isBusy, problem, submit } = useSubmission();
+  const made = async () => {
+    const join = await newJoinCode();
+    const expiresAt = new Date(Date.now() + Number(hours) * 3_600_000).toISOString();
+    await create(INVITATIONS, join.invitation, {
+      password_sha256: join.passwordSha256,
+      roles: ["compute"],
+      ...(zone.trim() ? { zone: zone.trim() } : {}),
+      expires_at: expiresAt,
+      uses: Number(uses),
+    });
+    setCode(join.code);
+  };
+  return (
+    <Panel
+      title="Add a machine"
+      onClose={onClose}
+      problem={problem}
+      onSubmit={() => void submit(made)}
+      footer={code ? <Button onClick={onClose}>Done</Button> : <SubmitFooter label="Make a join code" isBusy={isBusy} onCancel={onClose} />}
+    >
+      {code ? (
+        <>
+          <p>Boot the new machine from the Amafu installer stick, choose to join a cluster, and type:</p>
+          <p className="join-code u-text--monospace">{code}</p>
+          <p className="u-text--muted">
+            It joins {uses} compute machine{uses === "1" ? "" : "s"} within {hours} hours. Core members also show a one-time code on their console.
+          </p>
+        </>
+      ) : (
+        <>
+          <p className="u-text--muted">The code lets a new machine join as a compute node. Codes are checked with a password exchange, so the cluster never sees them.</p>
+          <Input type="text" id="invite-zone" label="Zone" help="Leave empty for no zone." value={zone} onChange={(event) => setZone(event.target.value)} />
+          <div className="field-pair">
+            <Input type="number" id="invite-uses" label="Machines" min={1} max={100} value={uses} onChange={(event) => setUses(event.target.value)} />
+            <Input type="number" id="invite-hours" label="Hours" min={1} value={hours} onChange={(event) => setHours(event.target.value)} />
+          </div>
+          <Command words={["amafu", "node", "invite", "--uses", uses, "--hours", hours]} />
+        </>
+      )}
+    </Panel>
+  );
+}
+
 export default function Nodes() {
   const nodes = useNodes();
   const allocated = useAllocatedVms();
@@ -160,6 +212,9 @@ export default function Nodes() {
     <div className="page">
       <PageHeader title="Nodes">
         <SearchHeader noun="nodes" value={query} onChange={setQuery} />
+        <Button appearance="positive" className="u-no-margin--bottom" onClick={() => panel.open("add-machine")}>
+          Add machine
+        </Button>
       </PageHeader>
       <CollectionNotice state={nodes.state} noun="nodes" />
       {!allocated.isEveryProject && nodes.state === "live" && (
@@ -246,6 +301,7 @@ export default function Nodes() {
       />
       {panel.panel === "detail" && subject && <NodeDetail node={subject} onClose={panel.close} />}
       {panel.panel === "evacuate" && subject && <EvacuateConfirmation node={subject} onClose={panel.close} />}
+      {panel.panel === "add-machine" && <AddMachinePanel onClose={panel.close} />}
     </div>
   );
 }

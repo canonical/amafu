@@ -79,6 +79,7 @@ const ALLOWED: &[(&str, &[&str])] = &[
             "amafu-domain",
             "amafu-installer",
             "amafu-interfaces",
+            "amafu-joining",
             "amafu-ssh-key-pair",
         ],
     ),

@@ -214,6 +214,7 @@ dependencies = [
  "amafu-domain",
  "amafu-installer",
  "amafu-interfaces",
+ "amafu-joining",
  "amafu-ssh-key-pair",
  "anyhow",
  "base64",
