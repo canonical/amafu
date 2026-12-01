@@ -14,10 +14,11 @@ export class ClusterError extends Error {
   }
 
   describe(): string {
-    if (this.violations.length === 0) {
+    const unsaid = this.violations.filter((violation) => !this.message.includes(violation.problem));
+    if (unsaid.length === 0) {
       return this.message;
     }
-    return `${this.message}: ${this.violations.map((violation) => `${violation.field} ${violation.problem}`).join("; ")}`;
+    return `${this.message}: ${unsaid.map((violation) => `${violation.field} ${violation.problem}`).join("; ")}`;
   }
 }
 

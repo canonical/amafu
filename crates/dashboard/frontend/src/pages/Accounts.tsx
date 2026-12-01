@@ -313,7 +313,7 @@ export default function Accounts() {
       />
       {panel.panel === "create" && <AddUserPanel onClose={panel.close} />}
       {panel.panel === "edit" && editing && <EditUserPanel user={editing} onClose={panel.close} />}
-      {panel.panel === "sign-in" && <SignInPanel current={current} onClose={panel.close} />}
+      {panel.panel === "sign-in" && settings.state === "live" && <SignInPanel current={current} onClose={panel.close} />}
       {panel.panel === "check" && <ProviderCheckPanel onClose={panel.close} />}
       {panel.panel === "delete" && panel.subject && <DeleteConfirmation scope={USERS} name={panel.subject} noun="user" onClose={panel.close} />}
     </div>
