@@ -43,9 +43,9 @@ steps:
    - creating: the cluster name, and an optional cluster address;
    - joining: the join code, read without the network.
 4. **Network:**
-   - one interface or a bond of several (see "Network bonding" below), a static address, gateway and DNS;
-   - DHCP and VLANs are left out: nodes need addresses that never change, and a VLAN can come later on top of
-     an interface or a bond;
+   - one interface or a bond of several, an optional VLAN on top of either (see "Network bonding and VLANs"
+     below), a static address, gateway and DNS;
+   - DHCP is left out: nodes need addresses that never change;
    - the installer suggests the interface on the cluster's network;
    - it checks that the gateway answers, the address is free and DNS answers;
    - when creating, it also checks the cluster address is free;
@@ -95,9 +95,14 @@ The install disk step offers:
   - The disk label, the extent store and secure erase already work on any block device.
 - **MAAS:** the MAAS install description gains the same optional split, as `data_size` on a machine.
 
-### Network bonding
+### Network bonding and VLANs
 
-A node's underlay can be a bond of several interfaces instead of one. This keeps a node reachable when a cable,
+A node's underlay can be a bond of several interfaces instead of one, and it can be a VLAN on top of an interface
+or a bond.
+
+#### Bonding
+
+A bond This keeps a node reachable when a cable,
 a port or a switch fails, which matters more for Amafu than for most hosts: a node that loses the store for 8 s is
 fenced and reset.
 
@@ -135,6 +140,35 @@ fenced and reset.
   - a bond with every member down is the same as a dead underlay today.
 - **Limits:** the underlay MTU applies to the bond and its members. Changing a node's bond after install means
   editing its configuration and restarting it, as for any underlay change; there is no live change.
+
+#### VLANs
+
+Many sites put servers' management or cluster traffic on a tagged VLAN of a trunk port, often over a bond.
+
+- **Where it is set:** the wizard's network step has an optional "VLAN ID" field, from 1 to 4094, under the
+  interface or bond choice; the answer file, the MAAS install description and the node configuration's underlay
+  gain an optional `vlan` with the same meaning.
+- **Example, a VLAN over a bond:**
+
+  ```yaml
+  network:
+    bond:
+      mode: active-backup
+      members: ["3c:ec:ef:00:00:01", "3c:ec:ef:00:00:02"]
+    vlan: 120
+    address: 10.0.120.11/24
+    gateway: 10.0.120.1
+  ```
+
+- **How the node sets it up:** after the interface or bond is up, it loads the `8021q` module, creates the VLAN
+  interface (`eno1.120` or `bond0.120`) through rtnetlink, and puts the address, the gateway route and the cluster
+  address on it. The parent carries no address. Everything that used the underlay interface name uses the VLAN
+  interface instead.
+- **MTU:** the VLAN interface takes the underlay MTU and the parent gets the same, since the tag fits in the
+  Ethernet header's allowance; the overlay's MTU is worked out from it as today.
+- **What the cluster shows:** the Node's status reports the VLAN ID with the interface or bond under it.
+- **Limits:** one VLAN per node underlay. Workloads' own networks stay on the overlay; putting VMs straight onto
+  site VLANs is a separate feature.
 
 ### Joining a cluster
 
@@ -250,10 +284,12 @@ Each step ends with its tests and, where it touches a node, a lab run with seria
    - the test harness reattaches to the console after a reboot (LXD restarts the VM's process) and renders GRUB
      at the firmware's terminal height;
    - lab runs: from an answer file, a wrong image signature, and the stick pulled out while the disk is written.
-2. **Network bonding** as described above: the configuration, the node's set-up at boot, the wizard's choice of
-   interfaces, the answer file and MAAS description, and the Node status and health. Lab: a VM with two NICs in
-   `active-backup`; remove one NIC while a VM workload pings and the store keeps its leader. `802.3ad` is
-   checked for its configuration only, since the lab's Linux bridge does not speak LACP.
+2. **Network bonding and VLANs** as described above: the configuration, the node's set-up at boot, the wizard's
+   choice of interfaces and VLAN ID, the answer file and MAAS description, and the Node status and health. Lab:
+   - a VM with two NICs in `active-backup`; remove one NIC while a VM workload pings and the store keeps its
+     leader; `802.3ad` is checked for its configuration only, since the lab's Linux bridge does not speak LACP;
+   - a VM on VLAN 120 over that bond, with the lab host's `maasbr0.120` as its gateway, installed from the stick
+     and reachable at its cluster address on the VLAN.
 3. **Finish accounts:**
    - OIDC sign-in with the authorization code flow and PKCE, through the dashboard; a first sign-in creates the
      user with its mapped role or none; the Accounts page's "Test" button checks the provider's discovery
@@ -276,7 +312,7 @@ Each step ends with its tests and, where it touches a node, a lab run with seria
    - lab: a cluster of three from one stick, joining a MAAS-installed cluster, and wrong, expired and reused codes.
 5. **Distributed storage on split disks:** a backend claims the `amafu-storage` partitions of three nodes; the
    storage failure tests run against them.
-6. **Docs:** the USB install guide, the accounts guide, bonding in the network reference, and the decision
+6. **Docs:** the USB install guide, the accounts guide, bonding and VLANs in the network reference, and the decision
    marked accepted.
 
 ## Consequences
