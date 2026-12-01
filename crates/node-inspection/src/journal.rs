@@ -75,13 +75,14 @@ pub struct JournalWriter;
 
 impl Write for JournalWriter {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        io::stdout().write_all(bytes)?;
+        let _ = io::stdout().write_all(bytes);
         Journal::global().append(bytes);
         Ok(bytes.len())
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        io::stdout().flush()
+        let _ = io::stdout().flush();
+        Ok(())
     }
 }
 

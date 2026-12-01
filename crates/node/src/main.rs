@@ -14,6 +14,7 @@ mod install;
 mod joining;
 mod restart_guard;
 mod roles;
+mod screen;
 mod watchdog;
 
 use std::path::PathBuf;

@@ -62,10 +62,10 @@ impl ConsoleCodes {
     async fn show(&self) -> anyhow::Result<()> {
         let (name, code) = self.offer().await?;
         let zone = self.zone.as_ref().map_or_else(String::new, |zone| format!(" in zone {zone}"));
-        println!();
-        println!("  Join code for a new compute machine{zone}:  {code}");
-        println!("  It works for one machine, for 10 minutes; a new one appears after.");
-        println!();
+        crate::screen::line("");
+        crate::screen::line(format!("  Join code for a new compute machine{zone}:  {code}"));
+        crate::screen::line("  It works for one machine, for 10 minutes; a new one appears after.");
+        crate::screen::line("");
         while self.is_open(&name).await {
             tokio::time::sleep(CHECK_INTERVAL).await;
         }

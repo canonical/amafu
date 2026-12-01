@@ -69,14 +69,14 @@ async fn authority_fingerprint(store: &dyn Store) -> Option<String> {
 
 async fn announce(store: &dyn Store, code: &str) {
     let place = dashboard_address(store).await.unwrap_or_else(|| String::from("the dashboard"));
-    println!();
-    println!("  No administrator account exists yet.");
-    println!("  Open {place} and create it with the setup code  {code}");
+    crate::screen::line("");
+    crate::screen::line("  No administrator account exists yet.");
+    crate::screen::line(format!("  Open {place} and create it with the setup code  {code}"));
     if let Some(fingerprint) = authority_fingerprint(store).await {
-        println!("  The cluster's certificate authority has the SHA-256 fingerprint");
-        println!("  {fingerprint}");
+        crate::screen::line("  The cluster's certificate authority has the SHA-256 fingerprint");
+        crate::screen::line(format!("  {fingerprint}"));
     }
-    println!();
+    crate::screen::line("");
 }
 
 async fn offer_setup_code(store: &dyn Store) -> anyhow::Result<()> {
@@ -95,7 +95,9 @@ async fn offer_setup_code(store: &dyn Store) -> anyhow::Result<()> {
     }
     while !has_users(store).await.unwrap_or(false) {
         if published_digest(store).await.is_some_and(|published| published != digest) {
-            println!("  A setup code was issued elsewhere; the one shown on this console no longer works.");
+            crate::screen::line(
+                "  A setup code was issued elsewhere; the one shown on this console no longer works.",
+            );
             return Ok(());
         }
         announce(store, &code).await;
@@ -110,14 +112,16 @@ async fn recover(store: &dyn Store) {
         Ok(()) => {
             tracing::warn!("a recovery setup code was issued from the console");
             let place = dashboard_address(store).await.unwrap_or_else(|| String::from("the dashboard"));
-            println!();
-            println!("  Recovery: open {place} and set up an administrator with the code  {code}");
-            println!(
-                "  It creates the account, or makes an existing local account an administrator with a new password."
+            crate::screen::line("");
+            crate::screen::line(format!(
+                "  Recovery: open {place} and set up an administrator with the code  {code}"
+            ));
+            crate::screen::line(
+                "  It creates the account, or makes an existing local account an administrator with a new password.",
             );
-            println!();
+            crate::screen::line("");
         }
-        Err(error) => println!("  No recovery code could be issued: {error:#}"),
+        Err(error) => crate::screen::line(format!("  No recovery code could be issued: {error:#}")),
     }
 }
 
@@ -135,7 +139,7 @@ fn console_lines() -> tokio::sync::mpsc::Receiver<String> {
 
 pub fn recovery_role(roles: &mut JoinSet<()>, store: Arc<dyn Store>) {
     roles.spawn(async move {
-        println!("  Type {RECOVERY_WORD} and press Enter on this console to get a setup code for a new administrator.");
+        crate::screen::line(format!("  Type {RECOVERY_WORD} and press Enter on this console to get a setup code for a new administrator."));
         let mut lines = console_lines();
         while let Some(line) = lines.recv().await {
             if line.trim() == RECOVERY_WORD {
