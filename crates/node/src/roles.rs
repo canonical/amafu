@@ -35,7 +35,7 @@ use amafu_controllers::{
     FloatingIpController, ImageController, LocalVolumeController, NetworkController, NodeController,
     NodeHealthController, NodeIdentity, NodeNetworkController, OperationSteps, OperationsController,
     SchedulerController, SecurityGroupController, StorageBackendController, VolumeController,
-    cluster_image::ClusterImageController, signing_keys::SigningKeysController,
+    accounts::AccountsController, cluster_image::ClusterImageController, signing_keys::SigningKeysController,
 };
 use amafu_domain::NodeName;
 use amafu_domain::ObjectId;
@@ -709,6 +709,14 @@ fn core_roles(
         services,
         settings,
     );
+    let accounts_store = store();
+    singleton_role(
+        roles,
+        "accounts",
+        move |_| AccountsController::new(Arc::clone(&accounts_store)),
+        services,
+        settings,
+    );
     let revocation_store = store();
     singleton_role(
         roles,
@@ -721,6 +729,7 @@ fn core_roles(
     if let Some(section) = configuration.bootstrap.clone() {
         crate::bootstrap::bootstrap_role(roles, store(), section);
     }
+    crate::account_setup::setup_code_role(roles, store(), configuration);
     vm_preparation_roles(roles, services, settings);
     environment_roles(roles, services, settings, configuration);
     let floating_store = store();

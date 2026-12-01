@@ -1,3 +1,4 @@
+mod account_setup;
 mod boot;
 mod bootstrap;
 mod clock;

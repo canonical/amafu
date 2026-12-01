@@ -1,3 +1,4 @@
+pub mod accounts;
 pub mod address_allocation;
 pub mod audit_export;
 pub mod authorized_keys;
