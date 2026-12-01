@@ -1,6 +1,7 @@
 import { ApplicationLayout, Button, Icon, Spinner } from "@canonical/react-components";
 import { NavLink, Route, Routes } from "react-router";
 
+import Accounts from "./pages/Accounts";
 import Containers from "./pages/Containers";
 import FloatingIps from "./pages/FloatingIps";
 import Images from "./pages/Images";
@@ -35,6 +36,7 @@ const PAGES = [
   { path: "/juju", label: "Juju", icon: "applications", page: <Juju /> },
   { path: "/nodes", label: "Nodes", icon: "cluster-host", page: <Nodes /> },
   { path: "/operations", label: "Operations", icon: "history", page: <Operations /> },
+  { path: "/accounts", label: "Accounts", icon: "user", page: <Accounts /> },
 ];
 
 const SETTINGS = { path: "/settings", label: "Settings", icon: "settings", page: <Settings /> };

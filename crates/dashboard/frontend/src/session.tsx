@@ -8,6 +8,8 @@ type SessionState = { phase: "checking" } | { phase: "signed-out" } | { phase: "
 
 interface SessionActions {
   signIn: (token: string, project: string | null) => Promise<void>;
+  signInWithPassword: (username: string, password: string) => Promise<void>;
+  setUp: (code: string, username: string, password: string) => Promise<void>;
   signOut: () => Promise<void>;
 }
 
@@ -44,13 +46,28 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     setState({ phase: "signed-in", project });
   }, []);
 
+  const signInWithPassword = useCallback(async (username: string, password: string) => {
+    await call("POST", "/session/password", { username, password });
+    forgetCollections();
+    setState({ phase: "signed-in", project: null });
+  }, []);
+
+  const setUp = useCallback(async (code: string, username: string, password: string) => {
+    await call("POST", "/session/setup", { code, username, password });
+    forgetCollections();
+    setState({ phase: "signed-in", project: null });
+  }, []);
+
   const signOut = useCallback(async () => {
     await fetch("/session", { method: "DELETE", credentials: "same-origin" });
     forgetCollections();
     setState({ phase: "signed-out" });
   }, []);
 
-  const value = useMemo(() => ({ ...state, signIn, signOut }), [state, signIn, signOut]);
+  const value = useMemo(
+    () => ({ ...state, signIn, signInWithPassword, setUp, signOut }),
+    [state, signIn, signInWithPassword, setUp, signOut],
+  );
   return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>;
 }
 

@@ -306,3 +306,37 @@ export interface KeyLookup {
   keys: DiscoveredKey[];
   skipped?: string[];
 }
+
+export type Role = "admin" | "operator" | "member" | "viewer";
+
+export interface UserSpecification {
+  source: "local" | "oidc";
+  is_enabled: boolean;
+  role?: Role;
+  project: string;
+  display_name?: string;
+}
+
+export type User = ClusterObject<UserSpecification, { last_signed_in_at?: string }>;
+
+export interface GroupRole {
+  group: string;
+  role: Role;
+  project: string;
+}
+
+export interface OidcSettings {
+  issuer: string;
+  client_id: string;
+  scopes: string[];
+  name_claim: string;
+  groups_claim: string;
+  group_roles?: GroupRole[];
+}
+
+export interface AccountSettingsSpecification {
+  local_sign_in: boolean;
+  oidc?: OidcSettings;
+}
+
+export type AccountSettings = ClusterObject<AccountSettingsSpecification, Record<string, never>>;

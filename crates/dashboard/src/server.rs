@@ -53,7 +53,10 @@ impl DashboardState {
         }
     }
 
-    async fn forward(&self, request: http::Request<Bytes>) -> Result<http::Response<Bytes>, ClientError> {
+    pub(crate) async fn forward(
+        &self,
+        request: http::Request<Bytes>,
+    ) -> Result<http::Response<Bytes>, ClientError> {
         collect(self.open(request).await?).await
     }
 
@@ -154,8 +157,25 @@ pub(crate) fn upstream_request(
     token: &str,
     body: Bytes,
 ) -> Option<http::Request<Bytes>> {
+    built_request(method, path_and_query, Some(token), body)
+}
+
+pub(crate) fn public_request(
+    method: Method,
+    path_and_query: &str,
+    body: Bytes,
+) -> Option<http::Request<Bytes>> {
+    built_request(method, path_and_query, None, body)
+}
+
+fn built_request(
+    method: Method,
+    path_and_query: &str,
+    token: Option<&str>,
+    body: Bytes,
+) -> Option<http::Request<Bytes>> {
     let mut request = http::Request::builder().method(method).uri(path_and_query);
-    if let Ok(value) = HeaderValue::from_str(&format!("Bearer {token}")) {
+    if let Some(value) = token.and_then(|token| HeaderValue::from_str(&format!("Bearer {token}")).ok()) {
         request = request.header(AUTHORIZATION, value);
     }
     if !body.is_empty() {
@@ -176,27 +196,27 @@ async fn sign_in(State(state): State<DashboardState>, Json(sign_in): Json<SignIn
         Ok(answer) if answer.status() == StatusCode::UNAUTHORIZED => {
             refusal(StatusCode::UNAUTHORIZED, "the cluster does not know this token")
         }
-        Ok(_) => {
-            let session = session_lasting(
-                sign_in.token,
-                sign_in.project,
-                OffsetDateTime::now_utc(),
-                state.session_lifetime,
-            );
-            match state.key.seal(&session) {
-                Ok(sealed) => {
-                    let mut response = StatusCode::NO_CONTENT.into_response();
-                    if let Ok(cookie) =
-                        HeaderValue::from_str(&session_cookie(&sealed, state.session_lifetime))
-                    {
-                        response.headers_mut().insert(SET_COOKIE, cookie);
-                    }
-                    response
-                }
-                Err(error) => refusal(StatusCode::INTERNAL_SERVER_ERROR, &error.to_string()),
-            }
-        }
+        Ok(_) => start_session(&state, sign_in.token, sign_in.project, state.session_lifetime),
         Err(error) => refusal(StatusCode::BAD_GATEWAY, &error.to_string()),
+    }
+}
+
+pub(crate) fn start_session(
+    state: &DashboardState,
+    token: String,
+    project: Option<String>,
+    lifetime: Duration,
+) -> Response {
+    let session = session_lasting(token, project, OffsetDateTime::now_utc(), lifetime);
+    match state.key.seal(&session) {
+        Ok(sealed) => {
+            let mut response = StatusCode::NO_CONTENT.into_response();
+            if let Ok(cookie) = HeaderValue::from_str(&session_cookie(&sealed, lifetime)) {
+                response.headers_mut().insert(SET_COOKIE, cookie);
+            }
+            response
+        }
+        Err(error) => refusal(StatusCode::INTERNAL_SERVER_ERROR, &error.to_string()),
     }
 }
 
@@ -256,6 +276,9 @@ pub fn dashboard_router(state: DashboardState) -> axum::Router {
         .route("/icon.svg", get(|| async { asset("image/svg+xml", ICON) }))
         .route("/fonts/{name}", get(font))
         .route("/session", post(sign_in).delete(sign_out).get(who_am_i))
+        .route("/session/password", post(crate::accounts::sign_in_with_password))
+        .route("/session/setup", post(crate::accounts::set_up))
+        .route("/session/options", get(crate::accounts::options))
         .route("/api/{*path}", any(proxy))
         .route("/events", get(crate::events::changes))
         .fallback(page)

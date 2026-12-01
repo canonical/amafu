@@ -1,3 +1,4 @@
+mod accounts;
 pub mod events;
 pub mod server;
 pub mod session;
