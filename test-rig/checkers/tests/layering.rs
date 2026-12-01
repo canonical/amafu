@@ -34,7 +34,10 @@ const ALLOWED: &[(&str, &[&str])] = &[
     ("amafu-boot-slots", &["amafu-domain", "amafu-interfaces"]),
     ("amafu-cluster-address", &["amafu-domain"]),
     ("amafu-blockstore", &["amafu-domain"]),
-    ("amafu-disk-service", &["amafu-api", "amafu-blockstore", "amafu-domain", "amafu-interfaces"]),
+    (
+        "amafu-disk-service",
+        &["amafu-api", "amafu-blockstore", "amafu-domain", "amafu-interfaces", "amafu-system"],
+    ),
     ("amafu-node-inspection", &["amafu-api", "amafu-domain", "amafu-interfaces"]),
     ("amafu-audit-export", &["amafu-domain", "amafu-interfaces"]),
     ("amafu-authority", &["amafu-api", "amafu-domain"]),

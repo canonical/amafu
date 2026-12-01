@@ -309,6 +309,7 @@ dependencies = [
  "amafu-blockstore",
  "amafu-domain",
  "amafu-interfaces",
+ "amafu-system",
  "async-trait",
  "axum",
  "bytes",

@@ -2,6 +2,8 @@ use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+use amafu_system::boot_media::STORAGE_PARTITION_NAME;
+
 use crate::label::{self, DiskLabel};
 
 const SKIPPED_PREFIXES: [&str; 11] =
@@ -10,6 +12,7 @@ const PREFERRED_STABLE_NAMES: [&str; 6] = ["wwn-", "nvme-eui", "nvme-", "scsi-",
 const SIGNATURE_BYTES: usize = 72 * 1024;
 const SECTOR_BYTES: u64 = 512;
 const SMALLEST_USEFUL_BYTES: u64 = 1024 * 1024 * 1024;
+const STORAGE_SUFFIX: &str = "-storage";
 
 #[derive(Debug, Clone)]
 pub struct SystemPaths {
@@ -103,14 +106,17 @@ fn derived_stable_name(device: &Path, kernel_name: &str) -> Option<String> {
     Some(format!("{bus}-{}_{serial}", identifier_text(&read_trimmed(&device.join("device/model")))))
 }
 
+fn ensure_link(link: &Path, kernel_name: &str) -> Option<String> {
+    if !link.exists() {
+        std::os::unix::fs::symlink(format!("../../{kernel_name}"), link).ok()?;
+    }
+    Some(link.to_string_lossy().into_owned())
+}
+
 fn link_stable_name(by_id: &Path, device: &Path, kernel_name: &str) -> Option<String> {
     let name = derived_stable_name(device, kernel_name)?;
     std::fs::create_dir_all(by_id).ok()?;
-    let link = by_id.join(&name);
-    if !link.exists() {
-        std::os::unix::fs::symlink(format!("../../{kernel_name}"), &link).ok()?;
-    }
-    Some(link.to_string_lossy().into_owned())
+    ensure_link(&by_id.join(name), kernel_name)
 }
 
 fn stable_name(by_id: &Path, kernel_name: &str) -> Option<String> {
@@ -242,12 +248,42 @@ fn probe_device(paths: &SystemPaths, kernel_name: &str, mounts: &str) -> Option<
     })
 }
 
+fn storage_partition(disk_directory: &Path) -> Option<String> {
+    let wanted = format!("PARTNAME={STORAGE_PARTITION_NAME}");
+    std::fs::read_dir(disk_directory).ok()?.flatten().find_map(|entry| {
+        let uevent = std::fs::read_to_string(entry.path().join("uevent")).ok()?;
+        uevent.lines().any(|line| line == wanted).then(|| entry.file_name().to_string_lossy().into_owned())
+    })
+}
+
+fn probe_storage_partition(paths: &SystemPaths, disk: &ProbedDevice, mounts: &str) -> Option<ProbedDevice> {
+    let disk_directory = paths.sys_block.join(&disk.kernel_name);
+    let kernel_name = storage_partition(&disk_directory)?;
+    let partition = disk_directory.join(&kernel_name);
+    let stable_path = ensure_link(Path::new(&format!("{}{STORAGE_SUFFIX}", disk.stable_path)), &kernel_name)?;
+    let size_bytes = read_trimmed(&partition.join("size")).parse::<u64>().ok()? * SECTOR_BYTES;
+    let availability = availability(paths, &partition, &kernel_name, size_bytes, mounts);
+    Some(ProbedDevice {
+        kernel_name,
+        stable_path,
+        size_bytes,
+        model: disk.model.clone(),
+        serial: disk.serial.clone(),
+        is_rotational: disk.is_rotational,
+        availability,
+    })
+}
+
 pub fn probe(paths: &SystemPaths) -> std::io::Result<Vec<ProbedDevice>> {
     let mounts = std::fs::read_to_string(&paths.mounts).unwrap_or_default();
-    let mut devices: Vec<ProbedDevice> = std::fs::read_dir(&paths.sys_block)?
-        .flatten()
-        .filter_map(|entry| probe_device(paths, &entry.file_name().to_string_lossy(), &mounts))
-        .collect();
+    let mut devices = Vec::new();
+    for entry in std::fs::read_dir(&paths.sys_block)?.flatten() {
+        let Some(disk) = probe_device(paths, &entry.file_name().to_string_lossy(), &mounts) else {
+            continue;
+        };
+        devices.extend(probe_storage_partition(paths, &disk, &mounts));
+        devices.push(disk);
+    }
     devices.sort_by(|left, right| left.stable_path.cmp(&right.stable_path));
     Ok(devices)
 }
@@ -347,6 +383,40 @@ mod tests {
         assert_eq!(
             availability_of(&system, "sdd"),
             Availability::Unavailable { reason: String::from("it is smaller than 1 GiB") }
+        );
+    }
+
+    #[test]
+    fn a_storage_partition_on_the_install_disk_is_offered_as_its_own_device() {
+        let system = FakeSystem::new();
+        system.disk("sda", "scsi-0QEMU_QEMU_HARDDISK_lxd_root", 100, &[]);
+        let partitions =
+            [("sda1", "amafu-boot", 1), ("sda2", "amafu-data", 64), ("sda3", "amafu-storage", 35)];
+        for (name, label, gigabytes) in partitions {
+            let directory = system.root.path().join("sys/block/sda").join(name);
+            std::fs::create_dir_all(directory.join("holders")).unwrap();
+            std::fs::write(directory.join("uevent"), format!("DEVNAME={name}\nPARTNAME={label}\n")).unwrap();
+            std::fs::write(directory.join("size"), (gigabytes * 1024 * 1024 * 2).to_string()).unwrap();
+            std::fs::write(system.root.path().join("dev").join(name), vec![0_u8; SIGNATURE_BYTES]).unwrap();
+        }
+        let devices = probe(&system.paths()).unwrap();
+        assert_eq!(devices.len(), 2);
+        let storage = devices.iter().find(|device| device.kernel_name == "sda3").unwrap();
+        assert!(storage.stable_path.ends_with("/dev/disk/by-id/scsi-0QEMU_QEMU_HARDDISK_lxd_root-storage"));
+        assert_eq!(std::fs::read_link(&storage.stable_path).unwrap(), Path::new("../../sda3"));
+        assert_eq!(storage.size_bytes, 35 * 1024 * 1024 * 1024);
+        assert_eq!(storage.availability, Availability::Available);
+        assert_eq!(
+            amafu_domain::kinds::block_device::block_device_name(
+                &amafu_domain::NodeName::new("node-1").unwrap(),
+                &storage.stable_path
+            )
+            .as_str(),
+            "node-1-scsi-0qemu-qemu-harddisk-lxd-root-storage"
+        );
+        assert_eq!(
+            availability_of(&system, "sda"),
+            Availability::Unavailable { reason: String::from("it has partitions") }
         );
     }
 
