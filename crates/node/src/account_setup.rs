@@ -17,6 +17,7 @@ const CODE_GROUPS: usize = 3;
 const GROUP_LENGTH: usize = 4;
 const RETRY_DELAY: Duration = Duration::from_secs(5);
 const REMINDER_INTERVAL: Duration = Duration::from_secs(300);
+const RECOVERY_WORD: &str = "recover";
 
 #[must_use]
 pub fn new_code() -> String {
@@ -42,9 +43,18 @@ async fn has_users(store: &dyn Store) -> anyhow::Result<bool> {
     Ok(!list::<User>(store, None, Consistency::Linearizable).await?.is_empty())
 }
 
-async fn publish(store: &dyn Store, code: &str) -> anyhow::Result<()> {
+async fn published_digest(store: &dyn Store) -> Option<String> {
     let reference = ObjectReference::of::<AccountSetup>(None, setup_name());
-    let specification = AccountSetupSpecification { code_sha256: setup_code_sha256(code) };
+    get::<AccountSetup>(store, &reference, Consistency::Linearizable)
+        .await
+        .ok()?
+        .filter(|setup| !setup.metadata.is_deleting)
+        .map(|setup| setup.specification.code_sha256)
+}
+
+async fn publish(store: &dyn Store, code: &str, allows_recovery: bool) -> anyhow::Result<()> {
+    let reference = ObjectReference::of::<AccountSetup>(None, setup_name());
+    let specification = AccountSetupSpecification { code_sha256: setup_code_sha256(code), allows_recovery };
     let change = match get::<AccountSetup>(store, &reference, Consistency::Linearizable).await? {
         Some(current) => Change::UpdateSpecification {
             expected_generation: Some(current.metadata.generation),
@@ -81,13 +91,59 @@ async fn offer_setup_code(store: &dyn Store) -> anyhow::Result<()> {
         return Ok(());
     }
     let code = new_code();
-    publish(store, &code).await?;
+    publish(store, &code, false).await?;
     tracing::info!("a setup code for the first administrator was published");
+    let digest = setup_code_sha256(&code);
     while !has_users(store).await.unwrap_or(false) {
+        if published_digest(store).await.is_some_and(|published| published != digest) {
+            println!("  A setup code was issued elsewhere; the one shown on this console no longer works.");
+            return Ok(());
+        }
         announce(store, &code).await;
         tokio::time::sleep(REMINDER_INTERVAL).await;
     }
     Ok(())
+}
+
+async fn recover(store: &dyn Store) {
+    let code = new_code();
+    match publish(store, &code, true).await {
+        Ok(()) => {
+            tracing::warn!("a recovery setup code was issued from the console");
+            let place = dashboard_address(store).await.unwrap_or_else(|| String::from("the dashboard"));
+            println!();
+            println!("  Recovery: open {place} and set up an administrator with the code  {code}");
+            println!(
+                "  It creates the account, or makes an existing local account an administrator with a new password."
+            );
+            println!();
+        }
+        Err(error) => println!("  No recovery code could be issued: {error:#}"),
+    }
+}
+
+fn console_lines() -> tokio::sync::mpsc::Receiver<String> {
+    let (lines, received) = tokio::sync::mpsc::channel(4);
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lines().map_while(Result::ok) {
+            if lines.blocking_send(line).is_err() {
+                return;
+            }
+        }
+    });
+    received
+}
+
+pub fn recovery_role(roles: &mut JoinSet<()>, store: Arc<dyn Store>) {
+    roles.spawn(async move {
+        println!("  Type {RECOVERY_WORD} and press Enter on this console to get a setup code for a new administrator.");
+        let mut lines = console_lines();
+        while let Some(line) = lines.recv().await {
+            if line.trim() == RECOVERY_WORD {
+                recover(store.as_ref()).await;
+            }
+        }
+    });
 }
 
 pub fn setup_code_role(roles: &mut JoinSet<()>, store: Arc<dyn Store>, configuration: &NodeConfiguration) {

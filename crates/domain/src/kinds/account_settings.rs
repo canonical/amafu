@@ -174,6 +174,8 @@ impl Resource for AccountSetup {
 #[serde(deny_unknown_fields)]
 pub struct AccountSetupSpecification {
     pub code_sha256: String,
+    #[serde(default)]
+    pub allows_recovery: bool,
 }
 
 impl fmt::Debug for AccountSetupSpecification {

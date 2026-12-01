@@ -4,7 +4,8 @@ use std::time::Instant;
 
 use amafu_domain::access::Role;
 use amafu_domain::kinds::account_settings::{
-    AccountSettings, AccountSettingsSpecification, AccountSetup, account_settings_name,
+    AccountSettings, AccountSettingsSpecification, AccountSetup, AccountSetupSpecification,
+    account_settings_name,
 };
 use amafu_domain::kinds::user::{
     User, UserPassword, UserPasswordSpecification, UserSource, UserSpecification,
@@ -120,11 +121,12 @@ async fn has_users(store: &dyn Store) -> Result<bool, ObjectStoreError> {
     Ok(!list::<User>(store, None, Consistency::Linearizable).await?.is_empty())
 }
 
-async fn setup_code_digest(store: &dyn Store) -> Result<Option<String>, ObjectStoreError> {
+async fn setup_in_force(store: &dyn Store) -> Result<Option<AccountSetupSpecification>, ObjectStoreError> {
     let reference = reference_of::<AccountSetup>(setup_name());
     Ok(get::<AccountSetup>(store, &reference, Consistency::Linearizable)
         .await?
-        .map(|setup| setup.specification.code_sha256))
+        .filter(|setup| !setup.metadata.is_deleting)
+        .map(|setup| setup.specification))
 }
 
 #[must_use]
@@ -334,30 +336,68 @@ async fn store_password(state: &ApiState, name: &ObjectName, password: String) -
     outcome.map(drop).map_err(|error| store_unavailable(&error))
 }
 
+async fn admin_named(state: &ApiState, name: ObjectName) -> Result<Object<User>, Refused> {
+    let reference = reference_of::<User>(name.clone());
+    let existing = get::<User>(state.store.as_ref(), &reference, Consistency::Linearizable)
+        .await
+        .map_err(|error| store_unavailable(&error))?;
+    let project = ProjectName::new(ADMIN_PROJECT).map_err(|_| {
+        Refused(StatusCode::INTERNAL_SERVER_ERROR, String::from("the admin project name is invalid"))
+    })?;
+    let outcome = match existing {
+        Some(user) if user.specification.source != UserSource::Local => {
+            return Err(Refused(
+                StatusCode::CONFLICT,
+                String::from("a user of the identity provider has this name; choose another"),
+            ));
+        }
+        Some(user) => {
+            let specification =
+                UserSpecification { is_enabled: true, role: Some(Role::Admin), ..user.specification.clone() };
+            let change = Change::UpdateSpecification {
+                expected_generation: Some(user.metadata.generation),
+                specification,
+            };
+            apply::<User>(state.store.as_ref(), &reference, change).await
+        }
+        None => {
+            let specification = UserSpecification {
+                source: UserSource::Local,
+                is_enabled: true,
+                role: Some(Role::Admin),
+                project,
+                display_name: None,
+            };
+            create::<User>(state, name, specification).await
+        }
+    };
+    outcome.map_err(|error| store_unavailable(&error))
+}
+
 pub async fn set_up(state: ApiState, guard: Arc<SignInGuard>, request: Setup) -> Response {
     const SETUP: &str = "setup";
     if guard.is_locked(SETUP) {
         return refused(StatusCode::TOO_MANY_REQUESTS, "too many wrong setup codes; wait a minute");
     }
     let store = state.store.as_ref();
-    match has_users(store).await {
-        Ok(true) => {
-            return refused(StatusCode::CONFLICT, "the first account exists already; sign in instead");
-        }
-        Ok(false) => {}
-        Err(error) => return unavailable(&error),
-    }
-    let expected = match setup_code_digest(store).await {
-        Ok(Some(expected)) => expected,
+    let setup = match setup_in_force(store).await {
+        Ok(Some(setup)) => setup,
         Ok(None) => {
             return refused(
                 StatusCode::CONFLICT,
-                "there is no setup code yet; look at a core member's console",
+                "there is no setup code; look at a core member's console, or type recover there",
             );
         }
         Err(error) => return unavailable(&error),
     };
-    if !bool::from(setup_code_sha256(&request.code).as_bytes().ct_eq(expected.as_bytes())) {
+    match has_users(store).await {
+        Ok(true) if !setup.allows_recovery => {
+            return refused(StatusCode::CONFLICT, "the first account exists already; sign in instead");
+        }
+        Ok(_) => {}
+        Err(error) => return unavailable(&error),
+    }
+    if !bool::from(setup_code_sha256(&request.code).as_bytes().ct_eq(setup.code_sha256.as_bytes())) {
         guard.failed(SETUP);
         audit_sign_in(&state, Some(request.username), None, StatusCode::UNAUTHORIZED).await;
         return refused(StatusCode::UNAUTHORIZED, "the setup code is wrong");
@@ -371,22 +411,12 @@ pub async fn set_up(state: ApiState, guard: Arc<SignInGuard>, request: Setup) ->
     if let Err(refusal) = store_password(&state, &name, request.password).await {
         return refusal.into_response();
     }
-    let Ok(project) = ProjectName::new(ADMIN_PROJECT) else {
-        return refused(StatusCode::INTERNAL_SERVER_ERROR, "the admin project name is invalid");
-    };
-    let specification = UserSpecification {
-        source: UserSource::Local,
-        is_enabled: true,
-        role: Some(Role::Admin),
-        project,
-        display_name: None,
-    };
-    let user = match create::<User>(&state, name, specification).await {
+    let user = match admin_named(&state, name).await {
         Ok(user) => user,
-        Err(error) => return unavailable(&error),
+        Err(refusal) => return refusal.into_response(),
     };
     let _ = apply::<AccountSetup>(store, &reference_of::<AccountSetup>(setup_name()), Change::Delete).await;
-    tracing::info!(user = %user.metadata.name, "the first administrator account was created");
+    tracing::info!(user = %user.metadata.name, recovery = setup.allows_recovery, "an administrator was set up with a setup code");
     let response = issue_for(&state, &user).await;
     audit_sign_in(&state, Some(user_subject(&user.metadata.name)), Some(Role::Admin), response.status())
         .await;
