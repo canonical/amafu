@@ -1,6 +1,6 @@
 # 0040: Installing from a USB stick, joining machines, and the first accounts
 
-Status: proposed
+Status: accepted
 
 ## Context
 
@@ -246,74 +246,37 @@ These are the defaults chosen above, to confirm or change:
 5. Should TOTP for local admins come with this work, or later? Default: later.
 6. Should splitting the disk be the default for compute-only nodes with no other disk? Default: yes.
 
-## Status and remaining work
+## Status
 
-### Done (2026-12-01)
+Implemented on 2026-12-01 and tested on the lab by booting the signed installer image in LXD VMs, driving their
+serial consoles, and driving the dashboard in a browser:
 
-Tested on the lab by booting the signed installer image in an LXD VM and driving its serial console:
+- **The stick and the wizard:** `image/installer` builds the stick; the wizard runs on the local or serial console;
+  answer files install without questions; failures are kept on the stick in `logs/install-failure.txt`. The
+  installer writes a GPT, `amafu-boot`, `amafu-data` and the optional `amafu-storage`, checks every boot file it
+  wrote, and puts the disk first in the firmware's boot order.
+- **The network step:** one interface or a bond, an optional VLAN, and checks that the addresses are free and that
+  the gateway and DNS answer. Bonds and VLANs are in the node configuration and the MAAS description too; the Node
+  status reports them, and a member without a link, or missing, shows the node as degraded. In the lab, removing
+  the active member of an `active-backup` bond lost one ping in 150 at 5 per second.
+- **The first start** records the cluster version, its authority (`ClusterAuthority`, with the cluster's name) and
+  the cluster address, and shows the setup code, the console join code and the recovery hint.
+- **Joining:** `NodeInvitation`, console codes on core members, `amafu node invite`, the dashboard's "Add
+  machine", discovery on the underlay, and the SPAKE2 exchange after which the cluster signs the machine's
+  certificate and sends its configuration sealed. Five tries retire a code.
+- **Accounts:** users with Argon2id passwords, the setup code, the Accounts page, OIDC with PKCE (with a private
+  certificate authority when needed), the device flow for `amafu login`, the fallback for local admins, the last
+  local admin's protection, console recovery, and an expiring install token for MAAS installs.
 
-- **Boot media:** `image/installer` builds the stick (one `amafu-installer` partition holding the boot loader, the
-  signed image, its keys and an optional `install.yaml`). Its GRUB menu installs on the local or serial console or
-  starts the system already installed.
-- **Shared installation code** in `amafu-installation`: the GPT and disk layout (with the optional `amafu-storage`
-  partition), the boot partition's contents, the node configuration builder, the answer file, and checking the
-  stick's image against its signature. The MAAS installer uses the same configuration builder.
-- **The wizard** (`amafu-install-wizard`): every step as one tested state machine drawn on 80 by 24, run by the node
-  in install mode. Installing from an answer file skips it.
-- **First start:** the first member writes the cluster version, the cluster's authority (`ClusterAuthority`, a node
-  secret) and the cluster address, then removes them from its configuration file.
-- **Storage partitions:** the disk service offers `amafu-storage` as its own block device, `<node>-<disk>-storage`.
-- **Accounts, local part:** `User`, `UserPassword` (Argon2id), `AccountSettings`, `OidcClientSecret` and
-  `AccountSetup`; `/v1/sign-in`, `/v1/setup` and `/v1/users/{name}/password`, rate-limited and audited; the last
-  local admin is protected; the setup code shows on the first core member's console; the identity provider is
-  watched every 15 s; the dashboard signs in with a password or the setup code and has an Accounts page.
+Deviations and what is left:
 
-Deviation: the MAAS installer still writes disks with its shell script in the in-memory Ubuntu, which has no Amafu
-binaries. Only the layout and the node configuration are shared with the stick.
-
-### Remaining, in order
-
-Each step ends with its tests and, where it touches a node, a lab run with serial screenshots.
-
-1. **Finish the installer:**
-   - the wizard's network checks: the gateway answers, the address is free, DNS answers, and the cluster address is
-     free when creating;
-   - a UEFI boot entry for the installed disk, written through efivarfs, with the stick's "start installed system"
-     entry kept as the fallback;
-   - the warning on core members that split their disk;
-   - the test harness reattaches to the console after a reboot (LXD restarts the VM's process) and renders GRUB
-     at the firmware's terminal height;
-   - lab runs: from an answer file, a wrong image signature, and the stick pulled out while the disk is written.
-2. **Network bonding and VLANs** as described above: the configuration, the node's set-up at boot, the wizard's
-   choice of interfaces and VLAN ID, the answer file and MAAS description, and the Node status and health. Lab:
-   - a VM with two NICs in `active-backup`; remove one NIC while a VM workload pings and the store keeps its
-     leader; `802.3ad` is checked for its configuration only, since the lab's Linux bridge does not speak LACP;
-   - a VM on VLAN 120 over that bond, with the lab host's `maasbr0.120` as its gateway, installed from the stick
-     and reachable at its cluster address on the VLAN.
-3. **Finish accounts:**
-   - OIDC sign-in with the authorization code flow and PKCE, through the dashboard; a first sign-in creates the
-     user with its mapped role or none; the Accounts page's "Test" button checks the provider's discovery
-     document and the client credentials;
-   - the fallback banner inside the dashboard while local admins are let in;
-   - `amafu login` with a password or the OIDC device flow, keeping an expiring personal token;
-   - recovery: the console's status screen gives a new setup code when no admin can sign in;
-   - MAAS: a short-lived install token the cluster revokes at the end, the setup code in the installer's output,
-     and the installer uploads its authority as `ClusterAuthority`;
-   - lab: setup, sign-in and the Accounts page in a browser; an identity provider that goes away and comes back.
-4. **Joining:**
-   - check in the lab that quorium promotes new voters on its own up to three; its source says it does. If it does,
-     core members can join with a code made by `amafu node invite --role core`; if not, core joins are refused
-     with that reason and an upstream request is written;
-   - `NodeInvitation` objects, the code exchange (SPAKE2 over the API port), discovery on the underlay, and core
-     members signing the joining node's certificate with the cluster's authority;
-   - console codes on every core member's status screen, replaced after 10 minutes, one use or five failures;
-   - the wizard's join path and the answer file's `join`;
-   - `amafu node invite` and the dashboard's "Add machine";
-   - lab: a cluster of three from one stick, joining a MAAS-installed cluster, and wrong, expired and reused codes.
-5. **Distributed storage on split disks:** a backend claims the `amafu-storage` partitions of three nodes; the
-   storage failure tests run against them.
-6. **Docs:** the USB install guide, the accounts guide, bonding and VLANs in the network reference, and the decision
-   marked accepted.
+- **Core members cannot join yet.** Invitations are for compute nodes only. quorium's source suggests a leader adds
+  and promotes new voters by itself up to three, but Amafu's state layer starts a one-voter store in single-node
+  mode and has not been tested growing; that is the next piece of work, with an upstream request if it fails.
+- **MAAS still writes disks with its shell script,** since its in-memory Ubuntu has no Amafu binaries. The layout
+  and node configuration are shared; a `data_size` split for MAAS machines is not done yet.
+- **`802.3ad` is checked for its configuration only;** the lab's Linux bridge does not speak LACP.
+- **Approving machines on the dashboard** stays for later, as planned.
 
 ## Consequences
 
