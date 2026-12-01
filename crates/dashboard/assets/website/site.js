@@ -1,7 +1,41 @@
 (function website() {
+  loadMenu();
+  loadLatestRelease();
   loadCatalogue();
   loadDocs();
   loadImageModal();
+
+  function loadMenu() {
+    var header = document.querySelector('.amafu-nav');
+    var toggle = document.querySelector('.amafu-nav__toggle');
+    if (!header || !toggle) {
+      return;
+    }
+    toggle.addEventListener('click', function () {
+      var isOpen = header.classList.toggle('is-menu-open');
+      toggle.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+      toggle.textContent = isOpen ? 'Close' : 'Menu';
+    });
+  }
+
+  function loadLatestRelease() {
+    var line = document.getElementById('latest-release');
+    if (!line) {
+      return;
+    }
+    fetch('/api/releases?track=stable&limit=1')
+      .then(function (response) { return response.json(); })
+      .then(function (payload) {
+        var latest = (payload.items || [])[0];
+        if (!latest || !latest.downloads.installer) {
+          return;
+        }
+        line.innerHTML = 'Release <strong>' + escapeHtml(latest.version) + '</strong>, published ' +
+          escapeHtml(latest.publishedAt.slice(0, 10)) + '. Write it to a stick, boot a machine from it, and answer seven questions. ' +
+          '<a href="/images">All releases</a>';
+      })
+      .catch(function () {});
+  }
 
   function loadCatalogue() {
     var rows = document.getElementById('release-rows');
@@ -93,6 +127,10 @@
         })
         .then(function (page) {
           content.innerHTML = '<h2>' + escapeHtml(page.title) + '</h2>' + page.html;
+          if (window.location.hash.slice(1) !== path) {
+            history.replaceState(null, '', '#' + path);
+          }
+          content.scrollTop = 0;
         })
         .catch(function () {
           content.innerHTML = '<p>Unable to load this document.</p>';
@@ -115,7 +153,14 @@
           }
           groups[item.category].push(item);
         }
-        var categories = Object.keys(groups).sort();
+        var order = ['guides', 'reference', 'decisions', 'upstream'];
+        var rank = function (category) {
+          var position = order.indexOf(category);
+          return position === -1 ? order.length : position;
+        };
+        var categories = Object.keys(groups).sort(function (left, right) {
+          return rank(left) - rank(right) || left.localeCompare(right);
+        });
         var html = '';
         for (var categoryIndex = 0; categoryIndex < categories.length; categoryIndex += 1) {
           var category = categories[categoryIndex];
@@ -138,7 +183,16 @@
             }
           });
         }
-        choose(items[0].path);
+        var wanted = decodeURIComponent(window.location.hash.slice(1));
+        var known = items.some(function (item) { return item.path === wanted; });
+        var guides = groups.guides || items;
+        choose(known ? wanted : guides[0].path);
+        window.addEventListener('hashchange', function () {
+          var path = decodeURIComponent(window.location.hash.slice(1));
+          if (path) {
+            choose(path);
+          }
+        });
       });
   }
 

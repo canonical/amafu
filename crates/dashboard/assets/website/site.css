@@ -1,8 +1,8 @@
 .amafu-nav .p-navigation__row {
   max-width: 80rem;
   margin: 0 auto;
-  padding-left: 1rem;
-  padding-right: 1rem;
+  padding-left: 0;
+  padding-right: 0;
   padding-top: 0;
   padding-bottom: 0;
   align-items: flex-start;
@@ -122,4 +122,77 @@ body.amafu-page > main {
   max-width: 92vw;
   max-height: 82vh;
   transform-origin: center center;
+}
+
+.amafu-nav .p-navigation__banner .p-navigation__link {
+  padding-left: 0;
+}
+
+.amafu-nav .p-navigation__banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.amafu-nav__toggle {
+  margin: 0 0 0 auto;
+}
+
+.amafu-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+}
+
+.amafu-actions .p-button,
+.amafu-actions .p-button--positive {
+  margin: 0;
+}
+
+@media (max-width: 1035px) {
+  .amafu-nav .p-navigation__row {
+    flex-wrap: wrap;
+  }
+
+  .amafu-nav .p-navigation__banner {
+    width: 100%;
+  }
+
+  .amafu-nav.is-menu-open .p-navigation__nav {
+    display: block;
+    width: 100%;
+  }
+
+  .amafu-nav.is-menu-open .p-navigation__items {
+    flex-direction: column;
+    margin: 0;
+  }
+
+  .amafu-nav.is-menu-open .p-navigation__item {
+    margin: 0;
+  }
+
+  .amafu-nav.is-menu-open .p-navigation__item > .p-navigation__link {
+    padding-left: 1rem;
+  }
+
+  .amafu-nav .p-navigation__banner {
+    padding-right: 1rem;
+  }
+}
+
+@media (min-width: 620px) and (max-width: 1035px) {
+  .amafu-nav.is-menu-open .p-navigation__item > .p-navigation__link {
+    padding-left: 1.5rem;
+  }
+
+  .amafu-nav .p-navigation__banner {
+    padding-right: 1.5rem;
+  }
+}
+
+@media (min-width: 1036px) {
+  .amafu-nav__toggle {
+    display: none;
+  }
 }

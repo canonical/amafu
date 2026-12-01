@@ -16,8 +16,9 @@
           <span class="amafu-brand"><img src="/logo.svg" alt="" class="amafu-brand__logo" /><span class="p-navigation__logo-title amafu-brand__text">Amafu</span></span>
         </a>
       </div>
+      <button class="p-button--base is-dark amafu-nav__toggle" type="button" aria-expanded="false" aria-controls="amafu-menu">Menu</button>
     </div>
-    <nav class="p-navigation__nav" aria-label="Main">
+    <nav class="p-navigation__nav" id="amafu-menu" aria-label="Main">
       <ul class="p-navigation__items">
         <li class="p-navigation__item is-selected"><a class="p-navigation__link" href="/">Home</a></li>
         <li class="p-navigation__item"><a class="p-navigation__link" href="/images">Image catalogue</a></li>
@@ -33,10 +34,11 @@
       <h1>Run your own cloud without running a full host stack on every node.</h1>
       <p class="p-heading--4">Amafu keeps each node small: kernel + one binary.</p>
       <p>You get one API for VMs, containers, storage, and networking. If you are replacing a complex virtualization estate, Amafu is built for day-2 operations: predictable upgrades, fewer moving parts, and clear failure handling.</p>
-      <p>
-        <a class="p-button--positive" href="/downloads/latest/stable/amd64/image">Get Amafu image</a>
-        <a class="p-button" href="/docs">Read docs</a>
+      <p class="amafu-actions">
+        <a class="p-button--positive" href="/downloads/latest/stable/amd64/installer">Download the USB installer</a>
+        <a class="p-button" href="/docs#guides/install-from-usb.md">Read the install guide</a>
       </p>
+      <p class="u-text--muted" id="latest-release">Write it to a stick, boot a machine from it, and answer seven questions. <a href="/images">All releases</a></p>
     </div>
     <div class="col-4">
       <h3>Amafu web UI</h3>
@@ -49,7 +51,7 @@
 </section>
 <section class="p-strip is-shallow">
   <div class="row">
-    <div class="col-4"><div class="p-card"><h3 class="p-card__title">Install</h3><p>Bring up a cluster from a signed image manifest in a few guided steps.</p></div></div>
+    <div class="col-4"><div class="p-card"><h3 class="p-card__title">Install</h3><p>Boot the first machine from a USB stick and answer seven questions; add the next ones with a join code from its console.</p></div></div>
     <div class="col-4"><div class="p-card"><h3 class="p-card__title">Operate</h3><p>Manage compute, storage, networking, and workloads from one API.</p></div></div>
     <div class="col-4"><div class="p-card"><h3 class="p-card__title">Upgrade safely</h3><p>Roll changes node by node with health checks, pause/resume, and rollback.</p></div></div>
   </div>
@@ -82,10 +84,10 @@
 </section>
 <section class="p-strip is-shallow">
   <div class="row">
-    <div class="col-3"><h2>10-minute lab path</h2><p>For test environments</p></div>
-    <div class="col-3"><h2>Kernel + one binary</h2><p>Minimal host footprint</p></div>
-    <div class="col-3"><h2>A/B slots</h2><p>Safer node upgrades</p></div>
-    <div class="col-3"><h2>Live migration</h2><p>Less disruption during maintenance</p></div>
+    <div class="col-3"><h3 class="p-heading--4">10-minute lab path</h3><p class="u-text--muted">For test environments</p></div>
+    <div class="col-3"><h3 class="p-heading--4">Kernel + one binary</h3><p class="u-text--muted">Minimal host footprint</p></div>
+    <div class="col-3"><h3 class="p-heading--4">A/B slots</h3><p class="u-text--muted">Safer node upgrades</p></div>
+    <div class="col-3"><h3 class="p-heading--4">Live migration</h3><p class="u-text--muted">Less disruption during maintenance</p></div>
   </div>
 </section>
 </main>

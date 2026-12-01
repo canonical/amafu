@@ -10,12 +10,21 @@
 <body class="amafu-page">
 <header class="p-navigation is-dark amafu-nav">
   <div class="p-navigation__row">
-    <div class="p-navigation__banner"><div class="p-navigation__tagged-logo"><a class="p-navigation__link" href="/"><span class="amafu-brand"><img src="/logo.svg" alt="" class="amafu-brand__logo" /><span class="p-navigation__logo-title amafu-brand__text">Amafu</span></span></a></div></div>
-    <nav class="p-navigation__nav" aria-label="Main"><ul class="p-navigation__items">
-      <li class="p-navigation__item"><a class="p-navigation__link" href="/">Home</a></li>
-      <li class="p-navigation__item is-selected"><a class="p-navigation__link" href="/images">Image catalogue</a></li>
-      <li class="p-navigation__item"><a class="p-navigation__link" href="/docs">Documentation</a></li>
-    </ul></nav>
+    <div class="p-navigation__banner">
+      <div class="p-navigation__tagged-logo">
+        <a class="p-navigation__link" href="/" aria-label="Amafu">
+          <span class="amafu-brand"><img src="/logo.svg" alt="" class="amafu-brand__logo" /><span class="p-navigation__logo-title amafu-brand__text">Amafu</span></span>
+        </a>
+      </div>
+      <button class="p-button--base is-dark amafu-nav__toggle" type="button" aria-expanded="false" aria-controls="amafu-menu">Menu</button>
+    </div>
+    <nav class="p-navigation__nav" id="amafu-menu" aria-label="Main">
+      <ul class="p-navigation__items">
+        <li class="p-navigation__item"><a class="p-navigation__link" href="/">Home</a></li>
+        <li class="p-navigation__item is-selected"><a class="p-navigation__link" href="/images">Image catalogue</a></li>
+        <li class="p-navigation__item"><a class="p-navigation__link" href="/docs">Documentation</a></li>
+      </ul>
+    </nav>
   </div>
 </header>
 <main>
