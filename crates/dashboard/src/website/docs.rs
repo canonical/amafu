@@ -85,6 +85,14 @@ fn relative(root: &Path, path: &Path) -> Option<String> {
     path.strip_prefix(root).ok().map(|relative| relative.to_string_lossy().replace('\\', "/"))
 }
 
+fn without_title(content: &str) -> &str {
+    let trimmed = content.trim_start();
+    if !trimmed.starts_with("# ") {
+        return content;
+    }
+    trimmed.split_once('\n').map_or("", |(_, rest)| rest)
+}
+
 fn markdown_to_html(markdown: &str) -> String {
     let mut options = Options::empty();
     options.insert(Options::ENABLE_TABLES);
@@ -138,14 +146,23 @@ pub(super) async fn document(
     let Ok(content) = std::fs::read_to_string(&file) else {
         return (StatusCode::NOT_FOUND, "document not found").into_response();
     };
-    let page =
-        DocPage { path: path.clone(), title: title_for(&path, &content), html: markdown_to_html(&content) };
+    let page = DocPage {
+        path: path.clone(),
+        title: title_for(&path, &content),
+        html: markdown_to_html(without_title(&content)),
+    };
     Json(page).into_response()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_page_title_is_not_repeated_in_the_body() {
+        assert_eq!(without_title("# Accounts\n\nPeople sign in."), "\nPeople sign in.");
+        assert_eq!(without_title("No title here"), "No title here");
+    }
 
     #[test]
     fn markdown_to_html_includes_heading() {

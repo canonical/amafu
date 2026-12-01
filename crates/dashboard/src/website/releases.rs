@@ -182,8 +182,12 @@ fn item(release: &ReleaseSource) -> ReleaseItem {
         published_at: release.published_at.clone(),
         image_file_name: release.image_file_name.clone(),
         manifest_file_name: manifest_name,
-        image_sha256: String::from("available via checksum"),
-        manifest_sha256: String::from("available via checksum"),
+        image_sha256: cached_hash(release.image_path.as_path()).unwrap_or_default(),
+        manifest_sha256: release
+            .signed_manifest
+            .as_ref()
+            .and_then(|path| cached_hash(path).ok())
+            .unwrap_or_default(),
         image_size: release.image_size,
         downloads: DownloadLinks {
             image: format!("/downloads/{}/{}/{}/image", release.track, release.version, release.arch),
