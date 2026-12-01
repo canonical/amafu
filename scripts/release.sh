@@ -139,7 +139,6 @@ package() {
 
 upload() {
   local release="$1" partial="$RELEASES_DIR/.$VERSION.partial"
-  remote "test ! -e '$RELEASES_DIR/$VERSION'" || die "$VERSION is published already on $HOST"
   say "uploading $VERSION to $HOST:$RELEASES_DIR"
   remote "mkdir -p '$partial'"
   rsync -a --info=progress2 "$release/" "$HOST:$partial/"
@@ -179,6 +178,9 @@ main() {
     find_remote_directories
   fi
   choose_version
+  if ((UPLOAD)); then
+    remote "test ! -e '$RELEASES_DIR/$VERSION'" || die "$VERSION is published already on $HOST"
+  fi
   local release="$ROOT/dist/$VERSION"
   say "releasing $VERSION ($TRACK) from $(git -C "$ROOT" rev-parse --short HEAD)"
   build
