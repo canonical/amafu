@@ -101,7 +101,7 @@ pub enum UnderlayError {
     MissingAddress(MacAddress),
     #[error("no network interface other than loopback exists")]
     NoInterface,
-    #[error("a bond needs at least one member")]
+    #[error("none of the bond's members is present")]
     EmptyBond,
     #[error("netlink refused a request: {0}")]
     Netlink(#[from] rtnetlink::Error),
@@ -246,17 +246,19 @@ async fn bond_up(handle: &Handle, bond: &BondConfiguration, mtu: Option<u32>) ->
         return Err(UnderlayError::EmptyBond);
     }
     let existing = links(handle).await?;
-    let members = bond
-        .members
-        .iter()
-        .map(|mac| {
-            existing
-                .iter()
-                .find(|link| hardware_address(link) == Some(*mac) && link_name(link) != Some(BOND_NAME))
-                .map(|link| link.header.index)
-                .ok_or(UnderlayError::MissingAddress(*mac))
-        })
-        .collect::<Result<Vec<u32>, UnderlayError>>()?;
+    let mut members = Vec::new();
+    for mac in &bond.members {
+        let found = existing
+            .iter()
+            .find(|link| hardware_address(link) == Some(*mac) && link_name(link) != Some(BOND_NAME));
+        match found {
+            Some(link) => members.push(link.header.index),
+            None => tracing::warn!(%mac, "a bond member is missing; the bond comes up without it"),
+        }
+    }
+    if members.is_empty() {
+        return Err(UnderlayError::EmptyBond);
+    }
     if let Some(stale) = index_of(&existing, BOND_NAME) {
         handle.link().del(stale).execute().await?;
     }
