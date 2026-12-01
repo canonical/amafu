@@ -124,6 +124,8 @@ pub async fn configure(interface: Option<&str>) -> anyhow::Result<Configured> {
         address: StaticAddress { address: acknowledgement.your_address, prefix_length },
         gateway: acknowledgement.lease.router,
         mtu: None,
+        bond: None,
+        vlan: None,
     })
     .await?;
     Ok(Configured { interface, address: acknowledgement.your_address, lease: acknowledgement.lease })

@@ -315,6 +315,8 @@ fn install_description(
                     address: StaticAddress { address: machine.address, prefix_length: PREFIX_LENGTH },
                     gateway: Some(GATEWAY),
                     mtu: None,
+                    bond: None,
+                    vlan: None,
                 },
                 management: None,
                 storage: None,

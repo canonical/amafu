@@ -58,7 +58,7 @@ pub fn first_member_configuration(
     let mut configuration = node_configuration(&member, &cluster, credentials, Vec::new());
     configuration.bootstrap = Some(BootstrapSection {
         cluster_name: name.clone(),
-        cluster_address: address.map(|address| cluster_address(address, &answers.network.interface)),
+        cluster_address: address.map(|address| cluster_address(address, &answers.network.interface_name())),
         authority_certificate: authority.certificate_pem,
         authority_private_key: authority.private_key_pem,
     });
@@ -99,7 +99,7 @@ node:
         assert_eq!(configuration.state.voters, vec!["10.0.0.11:7400".parse().unwrap()]);
         assert!(configuration.node.roles.contains(&NodeRole::Dashboard));
         assert_eq!(configuration.upgrade.image_keys, vec![String::from("ab")]);
-        assert!(configuration.api.identities.is_empty());
+        assert_eq!(configuration.api.identities.len(), 0);
         let bootstrap = configuration.bootstrap.unwrap();
         assert_eq!(bootstrap.cluster_name, "prod-east");
         assert_eq!(

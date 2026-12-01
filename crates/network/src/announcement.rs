@@ -22,28 +22,32 @@ pub enum AnnouncementError {
 }
 
 #[must_use]
-pub fn gratuitous_arp(mac: MacAddress, address: Ipv4Addr) -> Vec<u8> {
-    let sender = mac.octets();
+pub fn arp_request(mac: MacAddress, sender: Ipv4Addr, target: Ipv4Addr) -> Vec<u8> {
+    let hardware = mac.octets();
     let mut frame = Vec::with_capacity(42);
     frame.extend_from_slice(&BROADCAST);
-    frame.extend_from_slice(&sender);
+    frame.extend_from_slice(&hardware);
     frame.extend_from_slice(&ETHER_TYPE_ARP);
     frame.extend_from_slice(&ARP_HARDWARE_ETHERNET);
     frame.extend_from_slice(&ARP_PROTOCOL_IP);
     frame.push(6);
     frame.push(4);
     frame.extend_from_slice(&ARP_OPERATION_REQUEST);
-    frame.extend_from_slice(&sender);
-    frame.extend_from_slice(&address.octets());
+    frame.extend_from_slice(&hardware);
+    frame.extend_from_slice(&sender.octets());
     frame.extend_from_slice(&[0; 6]);
-    frame.extend_from_slice(&address.octets());
+    frame.extend_from_slice(&target.octets());
     frame
 }
 
-pub fn announce(interface_name: &str, addresses: &[Ipv4Addr]) -> Result<(), AnnouncementError> {
-    if addresses.is_empty() {
-        return Ok(());
-    }
+#[must_use]
+pub fn gratuitous_arp(mac: MacAddress, address: Ipv4Addr) -> Vec<u8> {
+    arp_request(mac, address, address)
+}
+
+pub(crate) fn interface_named(
+    interface_name: &str,
+) -> Result<(pnet_datalink::NetworkInterface, MacAddress), AnnouncementError> {
     let interface = pnet_datalink::interfaces()
         .into_iter()
         .find(|interface| interface.name == interface_name)
@@ -52,6 +56,14 @@ pub fn announce(interface_name: &str, addresses: &[Ipv4Addr]) -> Result<(), Anno
         .mac
         .map(|mac| MacAddress::new(mac.octets()))
         .ok_or_else(|| AnnouncementError::NoHardwareAddress(interface_name.to_owned()))?;
+    Ok((interface, mac))
+}
+
+pub fn announce(interface_name: &str, addresses: &[Ipv4Addr]) -> Result<(), AnnouncementError> {
+    if addresses.is_empty() {
+        return Ok(());
+    }
+    let (interface, mac) = interface_named(interface_name)?;
     let pnet_datalink::Channel::Ethernet(mut sender, _) =
         pnet_datalink::channel(&interface, pnet_datalink::Config::default())
             .map_err(AnnouncementError::Channel)?

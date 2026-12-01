@@ -128,6 +128,8 @@ fn node_configuration(
             },
             gateway: None,
             mtu: None,
+            bond: None,
+            vlan: None,
         }),
         management: Some(UnderlayConfiguration {
             interface: None,
@@ -138,6 +140,8 @@ fn node_configuration(
             },
             gateway: Some(settings.gateway),
             mtu: Some(MANAGEMENT_MTU),
+            bond: None,
+            vlan: None,
         }),
         storage: None,
         identity: Some(IdentitySection {

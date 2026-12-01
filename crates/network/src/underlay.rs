@@ -8,6 +8,8 @@ use rtnetlink::packet_route::link::{LinkAttribute, LinkFlags, LinkMessage};
 use rtnetlink::{Handle, LinkUnspec, RouteMessageBuilder, new_connection};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+use crate::links::{BOND_NAME, BondConfiguration, create_bond, create_vlan, enslave, vlan_name};
+
 const LOOPBACK: &str = "lo";
 const ALREADY_EXISTS: i32 = -17;
 
@@ -63,6 +65,30 @@ pub struct UnderlayConfiguration {
     pub gateway: Option<Ipv4Addr>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mtu: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bond: Option<BondConfiguration>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vlan: Option<u16>,
+}
+
+impl UnderlayConfiguration {
+    #[must_use]
+    pub fn on_interface(interface: &str, address: StaticAddress) -> Self {
+        Self {
+            interface: Some(interface.to_owned()),
+            mac: None,
+            address,
+            gateway: None,
+            mtu: None,
+            bond: None,
+            vlan: None,
+        }
+    }
+
+    #[must_use]
+    pub fn is_layered(&self) -> bool {
+        self.bond.is_some() || self.vlan.is_some()
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -75,6 +101,8 @@ pub enum UnderlayError {
     MissingAddress(MacAddress),
     #[error("no network interface other than loopback exists")]
     NoInterface,
+    #[error("a bond needs at least one member")]
+    EmptyBond,
     #[error("netlink refused a request: {0}")]
     Netlink(#[from] rtnetlink::Error),
 }
@@ -138,13 +166,8 @@ fn choose_interface<'links>(
 }
 
 pub async fn bring_up(interface: Option<&str>) -> Result<String, UnderlayError> {
-    let configuration = interface.map(|name| UnderlayConfiguration {
-        interface: Some(name.to_owned()),
-        mac: None,
-        address: StaticAddress { address: Ipv4Addr::UNSPECIFIED, prefix_length: 0 },
-        gateway: None,
-        mtu: None,
-    });
+    let unspecified = StaticAddress { address: Ipv4Addr::UNSPECIFIED, prefix_length: 0 };
+    let configuration = interface.map(|name| UnderlayConfiguration::on_interface(name, unspecified));
     bring_up_underlay(configuration.as_ref()).await
 }
 
@@ -159,6 +182,10 @@ pub async fn bring_up_underlay(
             bring_up_index(&handle, loopback.header.index).await?;
         }
         let chosen = match configuration {
+            Some(configuration) if configuration.is_layered() => {
+                let name = configured_name(&all_links, configuration)?;
+                choose_interface(&all_links, Some(&name))?
+            }
             Some(configuration) => choose_configured(&all_links, configuration)?,
             None => choose_interface(&all_links, None)?,
         };
@@ -178,18 +205,119 @@ pub async fn configure_underlay(configuration: &UnderlayConfiguration) -> Result
     result
 }
 
-async fn apply(handle: &Handle, configuration: &UnderlayConfiguration) -> Result<String, UnderlayError> {
+fn index_of(links: &[LinkMessage], name: &str) -> Option<u32> {
+    links.iter().find(|link| link_name(link) == Some(name)).map(|link| link.header.index)
+}
+
+fn base_name(links: &[LinkMessage], configuration: &UnderlayConfiguration) -> Result<String, UnderlayError> {
+    if configuration.bond.is_some() {
+        return Ok(BOND_NAME.to_owned());
+    }
+    Ok(link_name(choose_configured(links, configuration)?).unwrap_or_default().to_owned())
+}
+
+fn configured_name(
+    links: &[LinkMessage],
+    configuration: &UnderlayConfiguration,
+) -> Result<String, UnderlayError> {
+    let base = base_name(links, configuration)?;
+    Ok(configuration.vlan.map_or(base.clone(), |vlan| vlan_name(&base, vlan)))
+}
+
+async fn set_mtu(handle: &Handle, index: u32, mtu: Option<u32>) -> Result<(), UnderlayError> {
+    if let Some(mtu) = mtu {
+        handle.link().set(LinkUnspec::new_with_index(index).mtu(mtu).build()).execute().await?;
+    }
+    Ok(())
+}
+
+async fn bond_up(handle: &Handle, bond: &BondConfiguration, mtu: Option<u32>) -> Result<u32, UnderlayError> {
+    if bond.members.is_empty() {
+        return Err(UnderlayError::EmptyBond);
+    }
+    let existing = links(handle).await?;
+    let members = bond
+        .members
+        .iter()
+        .map(|mac| {
+            existing
+                .iter()
+                .find(|link| hardware_address(link) == Some(*mac) && link_name(link) != Some(BOND_NAME))
+                .map(|link| link.header.index)
+                .ok_or(UnderlayError::MissingAddress(*mac))
+        })
+        .collect::<Result<Vec<u32>, UnderlayError>>()?;
+    if index_of(&existing, BOND_NAME).is_none() {
+        ignore_existing(create_bond(handle, bond).await)?;
+    }
+    let index = index_of(&links(handle).await?, BOND_NAME)
+        .ok_or_else(|| UnderlayError::MissingInterface(BOND_NAME.to_owned()))?;
+    for member in members {
+        enslave(handle, member, index).await?;
+    }
+    set_mtu(handle, index, mtu).await?;
+    bring_up_index(handle, index).await?;
+    Ok(index)
+}
+
+async fn base_up(
+    handle: &Handle,
+    configuration: &UnderlayConfiguration,
+) -> Result<(u32, String), UnderlayError> {
+    if let Some(bond) = &configuration.bond {
+        return Ok((bond_up(handle, bond, configuration.mtu).await?, BOND_NAME.to_owned()));
+    }
+    let all_links = links(handle).await?;
+    let interface = choose_configured(&all_links, configuration)?;
+    let index = interface.header.index;
+    let name = link_name(interface).unwrap_or_default().to_owned();
+    set_mtu(handle, index, configuration.mtu).await?;
+    bring_up_index(handle, index).await?;
+    Ok((index, name))
+}
+
+async fn vlan_up(
+    handle: &Handle,
+    parent: (u32, &str),
+    vlan: u16,
+    mtu: Option<u32>,
+) -> Result<(u32, String), UnderlayError> {
+    let name = vlan_name(parent.1, vlan);
+    if index_of(&links(handle).await?, &name).is_none() {
+        ignore_existing(create_vlan(handle, &name, parent.0, vlan).await)?;
+    }
+    let index = index_of(&links(handle).await?, &name)
+        .ok_or_else(|| UnderlayError::MissingInterface(name.clone()))?;
+    set_mtu(handle, index, mtu).await?;
+    bring_up_index(handle, index).await?;
+    Ok((index, name))
+}
+
+async fn links_up(
+    handle: &Handle,
+    configuration: &UnderlayConfiguration,
+) -> Result<(u32, String), UnderlayError> {
     let all_links = links(handle).await?;
     if let Some(loopback) = all_links.iter().find(|link| link_name(link) == Some(LOOPBACK)) {
         bring_up_index(handle, loopback.header.index).await?;
     }
-    let interface = choose_configured(&all_links, configuration)?;
-    let index = interface.header.index;
-    let name = link_name(interface).unwrap_or_default().to_owned();
-    if let Some(mtu) = configuration.mtu {
-        handle.link().set(LinkUnspec::new_with_index(index).mtu(mtu).build()).execute().await?;
+    let (base_index, base) = base_up(handle, configuration).await?;
+    match configuration.vlan {
+        Some(vlan) => vlan_up(handle, (base_index, &base), vlan, configuration.mtu).await,
+        None => Ok((base_index, base)),
     }
-    bring_up_index(handle, index).await?;
+}
+
+pub async fn prepare_underlay(configuration: &UnderlayConfiguration) -> Result<String, UnderlayError> {
+    let (connection, handle, _) = new_connection().map_err(UnderlayError::Connection)?;
+    let connection_task = tokio::spawn(connection);
+    let result = links_up(&handle, configuration).await.map(|(_, name)| name);
+    connection_task.abort();
+    result
+}
+
+async fn apply(handle: &Handle, configuration: &UnderlayConfiguration) -> Result<String, UnderlayError> {
+    let (index, name) = links_up(handle, configuration).await?;
     let address = configuration.address;
     ignore_existing(
         handle.address().add(index, IpAddr::V4(address.address), address.prefix_length).execute().await,

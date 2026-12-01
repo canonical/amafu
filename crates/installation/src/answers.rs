@@ -4,7 +4,8 @@ use std::path::Path;
 
 use amafu_domain::kinds::node::NodeRole;
 use amafu_domain::{NodeName, ZoneName};
-use amafu_network::{StaticAddress, UnderlayConfiguration};
+use amafu_network::links::{BOND_NAME, is_valid_vlan, vlan_name};
+use amafu_network::{BondConfiguration, StaticAddress, UnderlayConfiguration};
 use serde::{Deserialize, Serialize};
 
 use crate::layout::DiskUse;
@@ -40,7 +41,12 @@ pub enum ClusterAnswer {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NetworkAnswer {
-    pub interface: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interface: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bond: Option<BondConfiguration>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vlan: Option<u16>,
     pub address: StaticAddress,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gateway: Option<Ipv4Addr>,
@@ -52,12 +58,40 @@ impl NetworkAnswer {
     #[must_use]
     pub fn underlay(&self) -> UnderlayConfiguration {
         UnderlayConfiguration {
-            interface: Some(self.interface.clone()),
+            interface: self.interface.clone(),
             mac: None,
             address: self.address,
             gateway: self.gateway,
             mtu: None,
+            bond: self.bond.clone(),
+            vlan: self.vlan,
         }
+    }
+
+    #[must_use]
+    pub fn interface_name(&self) -> String {
+        let base = if self.bond.is_some() {
+            BOND_NAME.to_owned()
+        } else {
+            self.interface.clone().unwrap_or_default()
+        };
+        self.vlan.map_or(base.clone(), |vlan| vlan_name(&base, vlan))
+    }
+
+    fn check(&self) -> Result<(), AnswersError> {
+        let invalid = |message: &str| Err(AnswersError::Invalid(message.to_owned()));
+        match (&self.interface, &self.bond) {
+            (Some(_), Some(_)) => return invalid("the network names an interface and a bond; keep one"),
+            (None, None) => return invalid("the network needs an interface or a bond"),
+            (None, Some(bond)) if bond.members.is_empty() => {
+                return invalid("a bond needs at least one member");
+            }
+            _ => {}
+        }
+        if self.vlan.is_some_and(|vlan| !is_valid_vlan(vlan)) {
+            return invalid("a VLAN ID is from 1 to 4094");
+        }
+        Ok(())
     }
 }
 
@@ -127,6 +161,7 @@ impl Answers {
         if self.version != ANSWERS_VERSION {
             return Err(AnswersError::Invalid(format!("version {} is not {ANSWERS_VERSION}", self.version)));
         }
+        self.network.check()?;
         let creates = matches!(self.cluster, ClusterAnswer::Create { .. });
         if creates && !self.node.roles.contains(&NodeRole::Core) {
             return Err(AnswersError::Invalid(String::from(
@@ -177,6 +212,20 @@ node:
         );
         let written = serde_yaml_ng::to_string(&answers).unwrap();
         assert_eq!(Answers::parse(&written).unwrap(), answers);
+    }
+
+    #[test]
+    fn a_network_is_one_interface_or_one_bond_with_an_optional_vlan() {
+        let bonded = CREATE.replace(
+            "  interface: eno1\n",
+            "  bond:\n    mode: 802.3ad\n    members: [\"3c:ec:ef:00:00:01\", \"3c:ec:ef:00:00:02\"]\n  vlan: 120\n",
+        );
+        let answers = Answers::parse(&bonded).unwrap();
+        assert_eq!(answers.network.interface_name(), "bond0.120");
+        assert_eq!(answers.network.underlay().bond.unwrap().members.len(), 2);
+        assert!(Answers::parse(&bonded.replace("  vlan: 120\n", "  vlan: 5000\n")).is_err());
+        assert!(Answers::parse(&bonded.replace("  vlan: 120\n", "  interface: eno1\n")).is_err());
+        assert_eq!(Answers::parse(CREATE).unwrap().network.interface_name(), "eno1");
     }
 
     #[test]
