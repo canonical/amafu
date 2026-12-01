@@ -46,7 +46,7 @@ pub async fn run(arguments: InstallArguments) -> anyhow::Result<()> {
         Arc::new(WallClock),
     )
     .await?;
-    session.run_to_completion().await?;
+    let handover = session.run_to_completion().await?;
     crate::output::emit_line(format!(
         "the cluster is installed; its credentials are in {}",
         directory.credentials().display()
@@ -55,6 +55,12 @@ pub async fn run(arguments: InstallArguments) -> anyhow::Result<()> {
         crate::output::emit_line(format!(
             "the dashboard answers at https://{} and the API at https://{}:7443",
             address.address, address.address
+        ))?;
+    }
+    if let Some(code) = handover.setup_code {
+        crate::output::emit_line(format!(
+            "create the first administrator on the dashboard with the setup code {code}; the install token expires in {} hours",
+            amafu_installer::configuration::INSTALL_TOKEN_LIFETIME.whole_hours()
         ))?;
     }
     Ok(())

@@ -129,6 +129,26 @@ async fn setup_in_force(store: &dyn Store) -> Result<Option<AccountSetupSpecific
         .map(|setup| setup.specification))
 }
 
+const CODE_ALPHABET: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+const CODE_GROUPS: usize = 3;
+const GROUP_LENGTH: usize = 4;
+
+#[must_use]
+pub fn new_setup_code() -> String {
+    let random = uuid::Uuid::new_v4();
+    let characters: Vec<char> = random
+        .as_bytes()
+        .iter()
+        .take(CODE_GROUPS * GROUP_LENGTH)
+        .map(|byte| char::from(CODE_ALPHABET[usize::from(*byte) % CODE_ALPHABET.len()]))
+        .collect();
+    characters
+        .chunks(GROUP_LENGTH)
+        .map(|group| group.iter().collect::<String>())
+        .collect::<Vec<_>>()
+        .join("-")
+}
+
 #[must_use]
 pub fn setup_name() -> ObjectName {
     ObjectName::new("first-admin").unwrap_or_else(|_| unreachable!())
@@ -491,6 +511,15 @@ mod tests {
         assert!(!may_sign_in_locally(&settings, &Down(true), &user(Role::Operator)));
         let open = AccountSettingsSpecification::default();
         assert!(may_sign_in_locally(&open, &Down(false), &user(Role::Viewer)));
+    }
+
+    #[test]
+    fn a_setup_code_is_three_groups_of_four_unambiguous_characters() {
+        let code = new_setup_code();
+        assert_eq!(code.split('-').count(), 3);
+        assert_eq!(code.len(), 14);
+        assert!(code.bytes().filter(|byte| *byte != b'-').all(|byte| CODE_ALPHABET.contains(&byte)));
+        assert_ne!(new_setup_code(), code);
     }
 
     #[test]

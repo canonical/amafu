@@ -25,7 +25,7 @@ mod resuming {
 
     impl Clock for StillClock {
         fn now(&self) -> OffsetDateTime {
-            OffsetDateTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000)
+            OffsetDateTime::now_utc()
         }
 
         fn sleep(&self, _duration: Duration) -> BoxFuture<'static, ()> {

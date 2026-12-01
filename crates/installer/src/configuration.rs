@@ -9,6 +9,7 @@ use amafu_installation::configuration::{
 };
 use amafu_node_configuration::NodeConfiguration;
 use serde::{Deserialize, Serialize};
+use time::OffsetDateTime;
 
 use crate::description::{InstallDescription, MachineSection};
 use amafu_authority::{CertificateAuthority, IssuanceError};
@@ -16,11 +17,14 @@ use amafu_authority::{CertificateAuthority, IssuanceError};
 pub use amafu_installation::configuration::{API_PORT, STATE_PORT};
 
 pub const ADMIN_PROJECT: &str = "default";
+pub const INSTALL_TOKEN_LIFETIME: time::Duration = time::Duration::hours(6);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClusterCredentials {
     pub authority: CertificateAuthority,
     pub admin_token: String,
+    #[serde(default, with = "time::serde::rfc3339::option", skip_serializing_if = "Option::is_none")]
+    pub token_expires_at: Option<OffsetDateTime>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -49,6 +53,7 @@ impl ClusterCredentials {
         let credentials = Self {
             authority: CertificateAuthority::generate(&format!("{cluster_name} cluster authority"))?,
             admin_token: generate_token(),
+            token_expires_at: Some(OffsetDateTime::now_utc() + INSTALL_TOKEN_LIFETIME),
         };
         let mut options = std::fs::OpenOptions::new();
         options.write(true).create_new(true);
@@ -63,7 +68,7 @@ impl ClusterCredentials {
             role: Role::Admin,
             project: ProjectName::new(ADMIN_PROJECT)?,
         };
-        Ok(TokenIdentity::for_token(principal, &self.admin_token, None))
+        Ok(TokenIdentity::for_token(principal, &self.admin_token, self.token_expires_at))
     }
 }
 

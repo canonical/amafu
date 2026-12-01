@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use amafu_api::accounts::{new_setup_code, setup_code_sha256, setup_name};
 use amafu_api::{ApiClient, HttpTransport, Transport};
 use amafu_domain::install::InstallPlan;
 use amafu_domain::kinds::operation::{Operation, OperationOutcome, OperationSpecification};
@@ -10,6 +11,12 @@ use amafu_domain::{Change, Object, ObjectId, ObjectName, ObjectReference};
 use amafu_interfaces::objects::{apply, get};
 use amafu_interfaces::{Clock, Consistency, Fence, MachineProvisioner, Store, TrustedImageKeys};
 use amafu_reconciler::{OperationContext, Progress, advance};
+
+use amafu_domain::kinds::account_settings::{AccountSetup, AccountSetupSpecification};
+use amafu_domain::kinds::cluster_authority::{
+    ClusterAuthority, ClusterAuthoritySpecification, cluster_authority_name,
+};
+use amafu_domain::kinds::user::User;
 
 use crate::cluster_address::configure_cluster_address;
 use crate::configuration::{ClusterCredentials, api_endpoint};
@@ -36,6 +43,13 @@ pub enum InstallError {
     Cancelled,
     #[error("the cluster address cannot be configured: {0}")]
     ClusterAddress(String),
+    #[error("the cluster cannot be handed over: {0}")]
+    Handover(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Handover {
+    pub setup_code: Option<String>,
 }
 
 pub struct InstallDirectory {
@@ -189,15 +203,47 @@ impl InstallSession {
         }
     }
 
-    pub async fn run_to_completion(&self) -> Result<(), InstallError> {
+    pub async fn run_to_completion(&self) -> Result<Handover, InstallError> {
         loop {
             match self.advance().await? {
-                InstallProgress::Succeeded => return self.configure_the_cluster_address().await,
+                InstallProgress::Succeeded => {
+                    self.configure_the_cluster_address().await?;
+                    return self.hand_over().await;
+                }
                 InstallProgress::Advanced => {}
                 InstallProgress::Waiting => self.clock.sleep(WAITING_POLL).await,
                 InstallProgress::Retrying => self.clock.sleep(RETRY_DELAY).await,
             }
         }
+    }
+
+    async fn hand_over(&self) -> Result<Handover, InstallError> {
+        let cluster = &self.steps.cluster;
+        let failed = |error: amafu_api::ClientError| InstallError::Handover(error.to_string());
+        let authority = ClusterAuthoritySpecification {
+            certificate_pem: self.credentials.authority.certificate_pem.clone(),
+            private_key_pem: self.credentials.authority.private_key_pem.clone(),
+        };
+        match cluster.create::<ClusterAuthority>(&cluster_authority_name(), &authority).await {
+            Err(error) if !error.is_conflict() => return Err(failed(error)),
+            _ => {}
+        }
+        if !cluster.list::<User>().await.map_err(failed)?.is_empty() {
+            return Ok(Handover { setup_code: None });
+        }
+        let code = new_setup_code();
+        let setup =
+            AccountSetupSpecification { code_sha256: setup_code_sha256(&code), allows_recovery: false };
+        let name = setup_name();
+        match cluster.create::<AccountSetup>(&name, &setup).await {
+            Err(error) if error.is_conflict() => {
+                cluster.update::<AccountSetup>(name.as_str(), &setup, None).await.map_err(failed)?;
+            }
+            outcome => {
+                outcome.map_err(failed)?;
+            }
+        }
+        Ok(Handover { setup_code: Some(code) })
     }
 
     async fn configure_the_cluster_address(&self) -> Result<(), InstallError> {
