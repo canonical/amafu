@@ -8,6 +8,7 @@ readonly kernel_release="${kernel_version}-generic"
 readonly variant="${1:-}"
 readonly firmware_release="ch-97eeb7b09"
 readonly firmware_sha256="dc2fc8f0e43b96712d9fccc52a3a590769606412b3e1bc911d217addd3bef624"
+readonly gconv_directory=/usr/lib/x86_64-linux-gnu/gconv
 readonly node_tools=(/usr/sbin/nft /usr/bin/mkfs.erofs /usr/sbin/smartctl /usr/bin/mtools /usr/sbin/mke2fs)
 readonly early_boot_tools=(/usr/sbin/fsck.fat)
 readonly guest_kernel_version="6.18.60"
@@ -172,6 +173,9 @@ stage_node_tools() {
             cp --dereference "${library}" "${tools}/lib/$(basename "${library}")"
         done
     done
+    mkdir -p "${tools}/gconv"
+    install -m 0644 "${gconv_directory}/IBM850.so" "${tools}/gconv/IBM850.so"
+    printf 'alias\tCP850//\tIBM850//\nalias\t850//\tIBM850//\nmodule\tIBM850//\tINTERNAL\tIBM850\t1\nmodule\tINTERNAL\tIBM850//\tIBM850\t1\n' > "${tools}/gconv/gconv-modules"
     install -m 0644 "${cache}/CLOUDHV-${firmware_release}.fd" "${boot_staging}/CLOUDHV.fd"
 }
 

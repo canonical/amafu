@@ -29,7 +29,10 @@ pub enum DiskError {
 pub struct DiskTools {
     pub mtools: ExternalTool,
     pub mke2fs: ExternalTool,
+    pub codepages: Option<PathBuf>,
 }
+
+const CODEPAGES_VARIABLE: &str = "GCONV_PATH";
 
 pub fn disk_bytes(device: &Path) -> Result<u64, DiskError> {
     let failure = |error| DiskError::Device(device.display().to_string(), error);
@@ -38,7 +41,15 @@ pub fn disk_bytes(device: &Path) -> Result<u64, DiskError> {
 }
 
 fn run(tool: &ExternalTool, arguments: &[String]) -> Result<(), DiskError> {
-    let output = tool.command().args(arguments).output().map_err(|error| DiskError::Tool {
+    run_command(tool, tool.command(), arguments)
+}
+
+fn run_command(
+    tool: &ExternalTool,
+    mut command: std::process::Command,
+    arguments: &[String],
+) -> Result<(), DiskError> {
+    let output = command.args(arguments).output().map_err(|error| DiskError::Tool {
         tool: tool.program.display().to_string(),
         output: error.to_string(),
     })?;
@@ -100,27 +111,32 @@ impl DiskWriter {
         self.file.sync_all().map_err(|error| self.failure(error))
     }
 
+    fn mtools(&self, arguments: &[String]) -> Result<(), DiskError> {
+        let mut command = self.tools.mtools.command();
+        if let Some(codepages) = &self.tools.codepages {
+            command.env(CODEPAGES_VARIABLE, codepages);
+        }
+        run_command(&self.tools.mtools, command, arguments)
+    }
+
     pub fn format(&self, layout: &DiskLayout) -> Result<(), DiskError> {
         let sectors = (layout.boot.size_bytes / gpt::SECTOR_BYTES).to_string();
-        run(
-            &self.tools.mtools,
-            &[
-                String::from("-c"),
-                String::from("mformat"),
-                String::from("-i"),
-                image_argument(&self.device, &layout.boot),
-                String::from("-F"),
-                String::from("-v"),
-                BOOT_VOLUME_LABEL.to_owned(),
-                String::from("-T"),
-                sectors,
-                String::from("-h"),
-                TRACKS_PER_CYLINDER.to_owned(),
-                String::from("-s"),
-                SECTORS_PER_TRACK.to_owned(),
-                String::from("::"),
-            ],
-        )?;
+        self.mtools(&[
+            String::from("-c"),
+            String::from("mformat"),
+            String::from("-i"),
+            image_argument(&self.device, &layout.boot),
+            String::from("-F"),
+            String::from("-v"),
+            BOOT_VOLUME_LABEL.to_owned(),
+            String::from("-T"),
+            sectors,
+            String::from("-h"),
+            TRACKS_PER_CYLINDER.to_owned(),
+            String::from("-s"),
+            SECTORS_PER_TRACK.to_owned(),
+            String::from("::"),
+        ])?;
         run(
             &self.tools.mke2fs,
             &[
@@ -142,19 +158,16 @@ impl DiskWriter {
         let entries = std::fs::read_dir(staging).map_err(|error| self.failure(error))?;
         for entry in entries {
             let entry = entry.map_err(|error| self.failure(error))?;
-            run(
-                &self.tools.mtools,
-                &[
-                    String::from("-c"),
-                    String::from("mcopy"),
-                    String::from("-s"),
-                    String::from("-Q"),
-                    String::from("-i"),
-                    image_argument(&self.device, &layout.boot),
-                    entry.path().display().to_string(),
-                    String::from("::/"),
-                ],
-            )?;
+            self.mtools(&[
+                String::from("-c"),
+                String::from("mcopy"),
+                String::from("-s"),
+                String::from("-Q"),
+                String::from("-i"),
+                image_argument(&self.device, &layout.boot),
+                entry.path().display().to_string(),
+                String::from("::/"),
+            ])?;
         }
         self.file.sync_all().map_err(|error| self.failure(error))
     }
@@ -169,19 +182,16 @@ impl DiskWriter {
             std::fs::remove_dir_all(read_back).map_err(|error| self.failure(error))?;
         }
         std::fs::create_dir_all(read_back).map_err(|error| self.failure(error))?;
-        run(
-            &self.tools.mtools,
-            &[
-                String::from("-c"),
-                String::from("mcopy"),
-                String::from("-s"),
-                String::from("-n"),
-                String::from("-i"),
-                image_argument(&self.device, &layout.boot),
-                String::from("::/*"),
-                read_back.display().to_string(),
-            ],
-        )?;
+        self.mtools(&[
+            String::from("-c"),
+            String::from("mcopy"),
+            String::from("-s"),
+            String::from("-n"),
+            String::from("-i"),
+            image_argument(&self.device, &layout.boot),
+            String::from("::/*"),
+            read_back.display().to_string(),
+        ])?;
         let expected = digests(staging).map_err(|error| self.failure(error))?;
         let found = digests(read_back).map_err(|error| self.failure(error))?;
         let _ = std::fs::remove_dir_all(read_back);

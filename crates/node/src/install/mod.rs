@@ -91,7 +91,11 @@ fn write_disk(
         disk_use: answers.disk.disk_use(),
         work: PathBuf::from(WORK_DIRECTORY),
     };
-    let tools = DiskTools { mtools: tool("mtools"), mke2fs: tool("mke2fs") };
+    let tools = DiskTools {
+        mtools: tool("mtools"),
+        mke2fs: tool("mke2fs"),
+        codepages: Some(Path::new(TOOLS_DIRECTORY).join("gconv")),
+    };
     installation.run(tools, image, &configuration, report)?;
     Ok(installation.device.display().to_string())
 }
