@@ -60,6 +60,8 @@ pub struct OidcSettings {
     pub groups_claim: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub group_roles: Vec<GroupRole>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub certificate_authority: Option<String>,
 }
 
 fn default_scopes() -> Vec<String> {
@@ -105,6 +107,11 @@ impl Validate for AccountSettingsSpecification {
                 oidc.scopes.iter().any(|scope| scope == "openid"),
                 "specification.oidc.scopes",
                 "must include openid",
+            );
+            error.check(
+                oidc.certificate_authority.as_ref().is_none_or(|pem| pem.contains("BEGIN CERTIFICATE")),
+                "specification.oidc.certificate_authority",
+                "must hold PEM certificates",
             );
             error.check(
                 oidc.group_roles.len() <= MAXIMUM_GROUP_ROLES,
@@ -207,6 +214,7 @@ mod tests {
             scopes: default_scopes(),
             name_claim: default_name_claim(),
             groups_claim: default_groups_claim(),
+            certificate_authority: None,
             group_roles: vec![
                 GroupRole {
                     group: String::from("staff"),

@@ -346,6 +346,7 @@ export interface OidcSettings {
   name_claim: string;
   groups_claim: string;
   group_roles?: GroupRole[];
+  certificate_authority?: string;
 }
 
 export interface AccountSettingsSpecification {

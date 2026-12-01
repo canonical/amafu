@@ -504,6 +504,7 @@ mod tests {
             name_claim: String::from("preferred_username"),
             groups_claim: String::from("groups"),
             group_roles: Vec::new(),
+            certificate_authority: None,
         };
         let settings = AccountSettingsSpecification { local_sign_in: false, oidc: Some(oidc) };
         assert!(!may_sign_in_locally(&settings, &Down(false), &user(Role::Admin)));

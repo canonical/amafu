@@ -122,6 +122,7 @@ function SignInPanel({ current, onClose }: { current?: AccountSettings; onClose:
   const [nameClaim, setNameClaim] = useState(settings?.oidc?.name_claim ?? "preferred_username");
   const [groupsClaim, setGroupsClaim] = useState(settings?.oidc?.groups_claim ?? "groups");
   const [groupRoles, setGroupRoles] = useState(formatGroupRoles(settings?.oidc?.group_roles));
+  const [authority, setAuthority] = useState(settings?.oidc?.certificate_authority ?? "");
   const { isBusy, problem, submit } = useSubmission();
   const saved = async () => {
     const specification: AccountSettingsSpecification = {
@@ -135,6 +136,7 @@ function SignInPanel({ current, onClose }: { current?: AccountSettings; onClose:
               name_claim: nameClaim,
               groups_claim: groupsClaim,
               group_roles: parseGroupRoles(groupRoles),
+              ...(authority.trim() ? { certificate_authority: authority.trim() } : {}),
             },
           }
         : {}),
@@ -175,6 +177,7 @@ function SignInPanel({ current, onClose }: { current?: AccountSettings; onClose:
             <Input type="text" id="oidc-name" label="Name claim" value={nameClaim} onChange={(event) => setNameClaim(event.target.value)} />
             <Input type="text" id="oidc-groups" label="Groups claim" value={groupsClaim} onChange={(event) => setGroupsClaim(event.target.value)} />
           </div>
+          <Textarea id="oidc-authority" label="Certificate authority" rows={3} placeholder="-----BEGIN CERTIFICATE-----" help="Only when the provider's certificate comes from a private authority." value={authority} onChange={(event) => setAuthority(event.target.value)} />
           <Textarea id="oidc-group-roles" label="Group roles" rows={4} placeholder="platform-admins=admin@default" help="One group=role@project per line. A first sign-in gets the strongest mapped role, or none." value={groupRoles} onChange={(event) => setGroupRoles(event.target.value)} />
         </>
       )}

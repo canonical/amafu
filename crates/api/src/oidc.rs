@@ -6,7 +6,7 @@ use amafu_domain::kinds::user::{User, UserSource, UserSpecification};
 use amafu_domain::{Object, ObjectName, ProjectName};
 use amafu_interfaces::Consistency;
 use amafu_interfaces::objects::get;
-use amafu_token_issuer::{audiences, verify_external};
+use amafu_token_issuer::{ExternalKeys, audiences, verify_external};
 use axum::Json;
 use axum::response::{IntoResponse, Response};
 use base64::Engine;
@@ -20,7 +20,7 @@ use crate::accounts::{
     ADMIN_PROJECT, audit_sign_in, create, issue_for, reference_of, refused, settings, unavailable,
     user_subject,
 };
-use crate::https::https_client;
+use crate::https::https_client_trusting;
 use crate::request_chain::RequestContext;
 use crate::routes::ApiState;
 
@@ -41,20 +41,32 @@ pub struct Discovery {
 
 #[async_trait::async_trait]
 pub trait OidcProvider: Send + Sync {
-    async fn discover(&self, issuer: &str) -> Result<Discovery, String>;
+    async fn discover(&self, oidc: &OidcSettings) -> Result<Discovery, String>;
 
-    async fn post_form(&self, endpoint: &str, form: &[(&str, String)])
-    -> Result<(StatusCode, Value), String>;
+    async fn post_form(
+        &self,
+        oidc: &OidcSettings,
+        endpoint: &str,
+        form: &[(&str, String)],
+    ) -> Result<(StatusCode, Value), String>;
+
+    async fn keys(&self, oidc: &OidcSettings, jwks_uri: &str) -> Result<ExternalKeys, String>;
 }
 
-pub struct HttpOidcProvider {
-    client: Option<reqwest::Client>,
+#[derive(Default)]
+pub struct HttpOidcProvider;
+
+fn client_for(oidc: &OidcSettings) -> Result<reqwest::Client, String> {
+    https_client_trusting(PROVIDER_TIMEOUT, oidc.certificate_authority.as_deref())
+        .ok_or_else(|| String::from("no HTTPS client could be built; check the certificate authority"))
 }
 
-impl Default for HttpOidcProvider {
-    fn default() -> Self {
-        Self { client: https_client(PROVIDER_TIMEOUT) }
+async fn json_document(client: &reqwest::Client, url: &str) -> Result<Value, String> {
+    let response = client.get(url).send().await.map_err(|error| error.to_string())?;
+    if !response.status().is_success() {
+        return Err(format!("{url} answered {}", response.status()));
     }
+    response.json().await.map_err(|error| format!("{url} is not JSON: {error}"))
 }
 
 #[must_use]
@@ -67,23 +79,20 @@ pub fn form_body(form: &[(&str, String)]) -> String {
 
 #[async_trait::async_trait]
 impl OidcProvider for HttpOidcProvider {
-    async fn discover(&self, issuer: &str) -> Result<Discovery, String> {
-        let client = self.client.as_ref().ok_or("no HTTPS client could be built")?;
-        let url = format!("{}/.well-known/openid-configuration", issuer.trim_end_matches('/'));
-        let response = client.get(&url).send().await.map_err(|error| error.to_string())?;
-        if !response.status().is_success() {
-            return Err(format!("{url} answered {}", response.status()));
-        }
-        response.json().await.map_err(|error| format!("the discovery document is not valid: {error}"))
+    async fn discover(&self, oidc: &OidcSettings) -> Result<Discovery, String> {
+        let url = format!("{}/.well-known/openid-configuration", oidc.issuer.trim_end_matches('/'));
+        let document = json_document(&client_for(oidc)?, &url).await?;
+        serde_json::from_value(document)
+            .map_err(|error| format!("the discovery document is not valid: {error}"))
     }
 
     async fn post_form(
         &self,
+        oidc: &OidcSettings,
         endpoint: &str,
         form: &[(&str, String)],
     ) -> Result<(StatusCode, Value), String> {
-        let client = self.client.as_ref().ok_or("no HTTPS client could be built")?;
-        let response = client
+        let response = client_for(oidc)?
             .post(endpoint)
             .header(http::header::CONTENT_TYPE, "application/x-www-form-urlencoded")
             .header(http::header::ACCEPT, "application/json")
@@ -94,6 +103,10 @@ impl OidcProvider for HttpOidcProvider {
         let status = StatusCode::from_u16(response.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
         let body = response.json().await.unwrap_or(Value::Null);
         Ok((status, body))
+    }
+
+    async fn keys(&self, oidc: &OidcSettings, jwks_uri: &str) -> Result<ExternalKeys, String> {
+        Ok(ExternalKeys::parse(&json_document(&client_for(oidc)?, jwks_uri).await?))
     }
 }
 
@@ -191,7 +204,7 @@ pub async fn authorization(
         Ok(oidc) => oidc,
         Err(response) => return *response,
     };
-    let discovery = match provider.discover(&oidc.issuer).await {
+    let discovery = match provider.discover(&oidc).await {
         Ok(discovery) => discovery,
         Err(error) => {
             return refused(
@@ -221,14 +234,21 @@ pub async fn authorization(
     }
 }
 
+struct Exchange<'context> {
+    provider: &'context dyn OidcProvider,
+    oidc: &'context OidcSettings,
+    discovery: &'context Discovery,
+}
+
 async fn verified_claims(
     state: &ApiState,
-    oidc: &OidcSettings,
+    exchange: &Exchange<'_>,
     tokens: &Value,
     nonce: Option<&str>,
 ) -> Result<Value, String> {
+    let oidc = exchange.oidc;
     let id_token = tokens["id_token"].as_str().ok_or("the identity provider returned no ID token")?;
-    let keys = state.issuers.keys(&oidc.issuer).await?;
+    let keys = exchange.provider.keys(oidc, &exchange.discovery.jwks_uri).await?;
     let claims = verify_external(id_token, &keys, state.clock.now())
         .map_err(|error| format!("the ID token does not verify: {error}"))?;
     if claims["iss"].as_str().map(|issuer| issuer.trim_end_matches('/'))
@@ -296,8 +316,14 @@ async fn user_for(
     create::<User>(state, name, specification).await.map_err(|error| boxed_unavailable(&error))
 }
 
-async fn signed_in(state: &ApiState, oidc: &OidcSettings, tokens: &Value, nonce: Option<&str>) -> Response {
-    let claims = match verified_claims(state, oidc, tokens, nonce).await {
+async fn signed_in(
+    state: &ApiState,
+    exchange: &Exchange<'_>,
+    tokens: &Value,
+    nonce: Option<&str>,
+) -> Response {
+    let oidc = exchange.oidc;
+    let claims = match verified_claims(state, exchange, tokens, nonce).await {
         Ok(claims) => claims,
         Err(error) => {
             audit_sign_in(state, None, None, StatusCode::UNAUTHORIZED).await;
@@ -327,7 +353,7 @@ pub async fn sign_in_with_code(
         Ok(oidc) => oidc,
         Err(response) => return *response,
     };
-    let discovery = match provider.discover(&oidc.issuer).await {
+    let discovery = match provider.discover(&oidc).await {
         Ok(discovery) => discovery,
         Err(error) => return refused(StatusCode::BAD_GATEWAY, &error),
     };
@@ -342,9 +368,10 @@ pub async fn sign_in_with_code(
         ],
     )
     .await;
-    match provider.post_form(&discovery.token_endpoint, &form).await {
+    match provider.post_form(&oidc, &discovery.token_endpoint, &form).await {
         Ok((status, tokens)) if status.is_success() => {
-            signed_in(&state, &oidc, &tokens, Some(&request.nonce)).await
+            let exchange = Exchange { provider: provider.as_ref(), oidc: &oidc, discovery: &discovery };
+            signed_in(&state, &exchange, &tokens, Some(&request.nonce)).await
         }
         Ok((_, refusal)) => refused(
             StatusCode::UNAUTHORIZED,
@@ -362,7 +389,7 @@ pub async fn start_device(state: ApiState, provider: Arc<dyn OidcProvider>) -> R
         Ok(oidc) => oidc,
         Err(response) => return *response,
     };
-    let endpoint = match provider.discover(&oidc.issuer).await {
+    let endpoint = match provider.discover(&oidc).await {
         Ok(Discovery { device_authorization_endpoint: Some(endpoint), .. }) => endpoint,
         Ok(_) => {
             return refused(StatusCode::NOT_IMPLEMENTED, "the identity provider offers no device sign-in");
@@ -370,7 +397,7 @@ pub async fn start_device(state: ApiState, provider: Arc<dyn OidcProvider>) -> R
         Err(error) => return refused(StatusCode::BAD_GATEWAY, &error),
     };
     let form = client_form(&state, &oidc, vec![("scope", oidc.scopes.join(" "))]).await;
-    match provider.post_form(&endpoint, &form).await {
+    match provider.post_form(&oidc, &endpoint, &form).await {
         Ok((status, answer)) if status.is_success() => Json(json!({
             "device_code": answer["device_code"],
             "user_code": answer["user_code"],
@@ -393,7 +420,7 @@ pub async fn finish_device(
         Ok(oidc) => oidc,
         Err(response) => return *response,
     };
-    let discovery = match provider.discover(&oidc.issuer).await {
+    let discovery = match provider.discover(&oidc).await {
         Ok(discovery) => discovery,
         Err(error) => return refused(StatusCode::BAD_GATEWAY, &error),
     };
@@ -403,8 +430,11 @@ pub async fn finish_device(
         vec![("grant_type", String::from(DEVICE_GRANT)), ("device_code", request.device_code)],
     )
     .await;
-    match provider.post_form(&discovery.token_endpoint, &form).await {
-        Ok((status, tokens)) if status.is_success() => signed_in(&state, &oidc, &tokens, None).await,
+    match provider.post_form(&oidc, &discovery.token_endpoint, &form).await {
+        Ok((status, tokens)) if status.is_success() => {
+            let exchange = Exchange { provider: provider.as_ref(), oidc: &oidc, discovery: &discovery };
+            signed_in(&state, &exchange, &tokens, None).await
+        }
         Ok((_, refusal)) => (
             StatusCode::BAD_REQUEST,
             Json(json!({"error": refusal["error"].as_str().unwrap_or("access_denied")})),
@@ -423,14 +453,14 @@ pub async fn check(state: ApiState, provider: Arc<dyn OidcProvider>, context: Re
         Err(response) => return *response,
     };
     let mut checks = Vec::new();
-    match provider.discover(&oidc.issuer).await {
+    match provider.discover(&oidc).await {
         Ok(discovery) => {
             checks.push(json!({"check": "the discovery document", "passed": true}));
             let same_issuer = discovery.issuer.trim_end_matches('/') == oidc.issuer.trim_end_matches('/');
             checks.push(
                 json!({"check": "the issuer matches", "passed": same_issuer, "detail": discovery.issuer}),
             );
-            let keys = state.issuers.keys(&oidc.issuer).await;
+            let keys = provider.keys(&oidc, &discovery.jwks_uri).await;
             checks.push(json!({"check": "the signing keys", "passed": keys.is_ok(), "detail": keys.err()}));
             checks.push(json!({"check": "device sign-in for amafu login", "passed": discovery.device_authorization_endpoint.is_some()}));
         }

@@ -2,10 +2,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use amafu_domain::kinds::account_settings::OidcSettings;
 use amafu_interfaces::Store;
 
 use crate::accounts::{ProviderHealth, settings};
-use crate::https::https_client;
+use crate::https::https_client_trusting;
 
 pub const CHECK_INTERVAL: Duration = Duration::from_secs(15);
 pub const DOWN_AFTER: Duration = Duration::from_secs(60);
@@ -58,8 +59,11 @@ impl ProviderHealth for ProviderMonitor {
     }
 }
 
-async fn answers(client: &reqwest::Client, issuer: &str) -> bool {
-    let url = format!("{}/.well-known/openid-configuration", issuer.trim_end_matches('/'));
+async fn answers(oidc: &OidcSettings) -> bool {
+    let Some(client) = https_client_trusting(CHECK_TIMEOUT, oidc.certificate_authority.as_deref()) else {
+        return false;
+    };
+    let url = format!("{}/.well-known/openid-configuration", oidc.issuer.trim_end_matches('/'));
     client.get(url).send().await.is_ok_and(|response| response.status().is_success())
 }
 
@@ -80,9 +84,7 @@ impl ProviderMonitor {
     #[must_use]
     pub fn start(store: Arc<dyn Store>) -> Arc<Self> {
         let monitor = Arc::new(Self::default());
-        let (Ok(runtime), Some(client)) =
-            (tokio::runtime::Handle::try_current(), https_client(CHECK_TIMEOUT))
-        else {
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
             return monitor;
         };
         let watched = Arc::clone(&monitor);
@@ -90,13 +92,9 @@ impl ProviderMonitor {
             let mut interval = tokio::time::interval(CHECK_INTERVAL);
             loop {
                 interval.tick().await;
-                let issuer = settings(store.as_ref())
-                    .await
-                    .ok()
-                    .and_then(|settings| settings.oidc)
-                    .map(|oidc| oidc.issuer);
-                let observed = match issuer {
-                    Some(issuer) => Some(answers(&client, &issuer).await),
+                let oidc = settings(store.as_ref()).await.ok().and_then(|settings| settings.oidc);
+                let observed = match oidc {
+                    Some(oidc) => Some(answers(&oidc).await),
                     None => None,
                 };
                 watched.record(observed);

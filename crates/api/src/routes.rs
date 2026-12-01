@@ -106,7 +106,7 @@ fn account_routes(router: Router<ApiState>) -> Router<ApiState> {
         .route(
             "/v1/sign-in/oidc/check",
             get(|State(state): State<ApiState>, Extension(context): Context| {
-                oidc::check(state, Arc::new(HttpOidcProvider::default()), context)
+                oidc::check(state, Arc::new(HttpOidcProvider), context)
             }),
         )
         .route(
@@ -212,7 +212,7 @@ fn credential_routes(router: Router<ApiState>) -> Router<ApiState> {
 }
 
 fn public_router(state: ApiState) -> Router<ApiState> {
-    let provider: Arc<dyn OidcProvider> = Arc::new(HttpOidcProvider::default());
+    let provider: Arc<dyn OidcProvider> = Arc::new(HttpOidcProvider);
     let (authorization_provider, code_provider, device_provider, token_provider) =
         (Arc::clone(&provider), Arc::clone(&provider), Arc::clone(&provider), Arc::clone(&provider));
     let guard = Arc::new(SignInGuard::default());
