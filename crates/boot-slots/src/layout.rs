@@ -10,6 +10,7 @@ const INCOMING_SUFFIX: &str = ".incoming";
 const SLOT_ARGUMENT: &str = "amafu.slot=";
 const BOOT_LOADER_CONFIGURATION: &str = "grub.cfg";
 const BOOT_LOADER_DIRECTORY: &str = "EFI/ubuntu";
+const NODE_CONFIGURATION_FILE: &str = "node-configuration.yaml";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EspLayout {
@@ -60,6 +61,11 @@ impl EspLayout {
     #[must_use]
     pub fn shared_directory(&self) -> PathBuf {
         self.root.join(SHARED_DIRECTORY)
+    }
+
+    #[must_use]
+    pub fn node_configuration(&self) -> PathBuf {
+        self.shared_directory().join(NODE_CONFIGURATION_FILE)
     }
 }
 

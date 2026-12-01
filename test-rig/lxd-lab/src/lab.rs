@@ -166,6 +166,7 @@ fn node_configuration(
             give_up_after_seconds: LAB_GIVE_UP_AFTER_SECONDS,
         },
         diagnostics: Some(DiagnosticsSection { listen: node_listen(NODE_DIAGNOSTICS_PORT) }),
+        bootstrap: None,
     })
 }
 

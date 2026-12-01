@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+readonly image_directory="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+readonly partition_name="amafu-installer"
+readonly volume_label="AMAFU-INST"
+readonly mebibyte=1048576
+
+usage() {
+    echo "usage: image/installer --image-directory DIR --manifest FILE --image-keys FILE --output FILE [--answers FILE]" >&2
+    exit 2
+}
+
+built=""
+manifest=""
+keys=""
+output=""
+answers=""
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --image-directory) built="$2"; shift 2 ;;
+        --manifest) manifest="$2"; shift 2 ;;
+        --image-keys) keys="$2"; shift 2 ;;
+        --output) output="$2"; shift 2 ;;
+        --answers) answers="$2"; shift 2 ;;
+        *) usage ;;
+    esac
+done
+[[ -n "${built}" && -n "${manifest}" && -n "${keys}" && -n "${output}" ]] || usage
+for tool in sgdisk mformat mcopy tar; do
+    command -v "${tool}" >/dev/null || { echo "${tool} is missing; install gdisk and mtools" >&2; exit 1; }
+done
+
+version="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["version"])' "${manifest}")"
+work="$(mktemp -d)"
+trap 'rm -rf "${work}"' EXIT
+stick="${work}/stick"
+mkdir -p "${stick}/amafu-a" "${stick}/install" "${stick}/logs"
+tar --extract --file "${built}/boot-loader.tar" --directory "${stick}"
+tar --extract --file "${built}/node-image.tar" --directory "${stick}/amafu-a"
+sed "s/@VERSION@/${version}/g" "${image_directory}/installer-grub.cfg" > "${stick}/EFI/ubuntu/grub.cfg"
+cp "${built}/node-image.tar" "${built}/boot-loader.tar" "${stick}/install/"
+cp "${manifest}" "${stick}/install/node-image.json"
+cp "${keys}" "${stick}/install/image-keys"
+if [[ -n "${answers}" ]]; then
+    cp "${answers}" "${stick}/install.yaml"
+fi
+
+content_bytes="$(du -sb "${stick}" | cut -f1)"
+partition_mebibytes=$(( content_bytes / mebibyte + 128 ))
+image_mebibytes=$(( partition_mebibytes + 2 ))
+rm -f "${output}"
+truncate --size "${image_mebibytes}M" "${output}"
+sgdisk --quiet --new=1:1MiB:+${partition_mebibytes}MiB --typecode=1:ef00 --change-name=1:"${partition_name}" "${output}"
+partition="${output}@@${mebibyte}"
+mformat -i "${partition}" -F -v "${volume_label}" -T $(( partition_mebibytes * 2048 )) -h 64 -s 32 ::
+for entry in "${stick}"/*; do
+    mcopy -s -Q -i "${partition}" "${entry}" ::/
+done
+echo "built the installer for ${version} in ${output} (${image_mebibytes} MiB)"

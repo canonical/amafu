@@ -16,7 +16,7 @@ use uuid::Uuid;
 
 use crate::error::ScenarioError;
 use crate::observation::ClusterObservation;
-use amafu_installer::certificates::{CertificateAuthority, TlsIdentity};
+use amafu_authority::{CertificateAuthority, TlsIdentity};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Level {

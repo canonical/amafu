@@ -3,6 +3,8 @@ use std::path::{Path, PathBuf};
 
 pub const BOOT_PARTITION_NAME: &str = "amafu-boot";
 pub const DATA_PARTITION_NAME: &str = "amafu-data";
+pub const STORAGE_PARTITION_NAME: &str = "amafu-storage";
+pub const INSTALLER_PARTITION_NAME: &str = "amafu-installer";
 
 fn partition_name(uevent: &str) -> Option<&str> {
     uevent.lines().find_map(|line| line.strip_prefix("PARTNAME="))

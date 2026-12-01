@@ -117,5 +117,5 @@ pub async fn run_as_process_one() -> anyhow::Result<()> {
     mark_modules_ready(modules);
     let (ended, endings) = mpsc::unbounded_channel();
     reap(ended);
-    supervise_control(Path::new(boot::CONFIGURATION_FILE), endings).await
+    supervise_control(&boot::configuration_file(), endings).await
 }

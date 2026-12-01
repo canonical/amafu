@@ -8,6 +8,8 @@ publish.workspace = true
 
 [dependencies]
 amafu-api.workspace = true
+amafu-authority.workspace = true
+amafu-installation.workspace = true
 amafu-controllers.workspace = true
 amafu-domain.workspace = true
 amafu-interfaces.workspace = true

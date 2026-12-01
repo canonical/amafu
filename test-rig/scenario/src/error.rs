@@ -54,8 +54,8 @@ impl From<Violation> for ScenarioError {
 
 pub type ScenarioResult = Result<(), ScenarioError>;
 
-impl From<amafu_installer::certificates::IssuanceError> for ScenarioError {
-    fn from(error: amafu_installer::certificates::IssuanceError) -> Self {
+impl From<amafu_authority::IssuanceError> for ScenarioError {
+    fn from(error: amafu_authority::IssuanceError) -> Self {
         Self::Lab(error.to_string())
     }
 }

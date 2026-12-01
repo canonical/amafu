@@ -6,10 +6,10 @@ use std::time::{Duration, Instant};
 
 use amafu_api::authentication::generate_token;
 use amafu_api::{Principal, TokenIdentity};
+use amafu_authority::CertificateAuthority;
 use amafu_domain::access::Role;
 use amafu_domain::kinds::node::NodeRole;
 use amafu_domain::{NodeName, ProjectName};
-use amafu_installer::certificates::CertificateAuthority;
 use amafu_node_configuration::{
     ApiSection, ComputeSection, Directories, EnvironmentsSection, FencingSection, IdentitySection,
     NodeConfiguration, NodeSection, SUPPORTED_VERSION, SchedulingSection, StateSection, UpgradeSection,
@@ -90,6 +90,7 @@ fn configuration(
         environments: EnvironmentsSection::default(),
         upgrade: UpgradeSection::default(),
         diagnostics: None,
+        bootstrap: None,
     })
 }
 

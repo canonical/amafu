@@ -1,0 +1,17 @@
+[package]
+name = "amafu-authority"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+amafu-api.workspace = true
+amafu-domain.workspace = true
+rcgen.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

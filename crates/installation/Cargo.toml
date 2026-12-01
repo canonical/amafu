@@ -1,0 +1,31 @@
+[package]
+name = "amafu-installation"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+amafu-api.workspace = true
+amafu-authority.workspace = true
+amafu-boot-slots.workspace = true
+amafu-domain.workspace = true
+amafu-interfaces.workspace = true
+amafu-network.workspace = true
+amafu-node-configuration.workspace = true
+amafu-system.workspace = true
+crc32fast.workspace = true
+hex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml_ng.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+uuid = { workspace = true, features = ["v4"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

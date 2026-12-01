@@ -11,6 +11,7 @@ amafu-api.workspace = true
 amafu-controllers.workspace = true
 amafu-domain.workspace = true
 amafu-installer.workspace = true
+amafu-authority.workspace = true
 amafu-interfaces.workspace = true
 amafu-node-configuration.workspace = true
 amafu-reconciler.workspace = true

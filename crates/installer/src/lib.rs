@@ -1,4 +1,3 @@
-pub mod certificates;
 pub mod cluster_address;
 pub mod configuration;
 pub mod description;

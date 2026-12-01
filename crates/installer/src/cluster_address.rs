@@ -7,7 +7,7 @@ use amafu_domain::kinds::cluster_address::{
     ClusterAddressSpecification, cluster_address_name,
 };
 
-use crate::certificates::{CertificateAuthority, IssuanceError};
+use amafu_authority::{CertificateAuthority, IssuanceError};
 
 const CERTIFICATE_NAME: &str = "amafu-cluster";
 

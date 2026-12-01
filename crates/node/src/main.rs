@@ -7,6 +7,7 @@ mod diagnostics;
 mod distributed_storage;
 mod init;
 mod inspection;
+mod install;
 mod restart_guard;
 mod roles;
 mod watchdog;
@@ -106,6 +107,10 @@ fn main() -> ExitCode {
             runtime.block_on(async { roles::run(NodeConfiguration::load(&configuration)?, None).await })
         }),
         None if amafu_system::is_process_one() => match runtime() {
+            Ok(runtime) if install::is_install_mode() => match runtime.block_on(install::run_installer()) {
+                Ok(()) => Ok(()),
+                Err(error) => return fail_as_process_one(&error),
+            },
             Ok(runtime) => match runtime.block_on(init::run_as_process_one()) {
                 Ok(()) => Ok(()),
                 Err(error) => return fail_as_process_one(&error),

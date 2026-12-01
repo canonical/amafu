@@ -3,12 +3,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use amafu_api::{ClientIdentity, HttpTransport, NodeClient, Transport};
+use amafu_authority::CertificateAuthority;
 use amafu_controllers::node_lease::{LeaseKeeper, LeaseKeeperSettings};
 use amafu_controllers::{ComputeController, ComputeServices, NodeController, NodeIdentity};
 use amafu_domain::kinds::node::{CpuBaseline, NodeCapacity, NodeRole};
 use amafu_domain::kinds::node_lease::LeaseTerms;
 use amafu_domain::{NodeName, ObjectId, ObjectName};
-use amafu_installer::certificates::CertificateAuthority;
 use amafu_interfaces::{
     Clock, CoreConnection, Datapath, GuestAgents, Hypervisor, ImageStore, NodeLeaseAuthority, NodeLeaseState,
     Storage, Store,

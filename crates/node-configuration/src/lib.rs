@@ -7,6 +7,7 @@ use amafu_api::TokenIdentity;
 use amafu_controllers::environments::juju::JujuSettings;
 use amafu_controllers::environments::kubernetes::{IssuerTrust, KubernetesSettings};
 use amafu_controllers::{BootSlotsSettings, SchedulingSettings};
+use amafu_domain::kinds::cluster_address::ClusterAddressSpecification;
 use amafu_domain::kinds::node::NodeRole;
 use amafu_domain::kinds::node_lease::LeaseTerms;
 use amafu_domain::platform_access::{ISSUER, JWKS_PATH};
@@ -47,6 +48,28 @@ pub struct NodeConfiguration {
     pub environments: EnvironmentsSection,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub diagnostics: Option<DiagnosticsSection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bootstrap: Option<BootstrapSection>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BootstrapSection {
+    pub cluster_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cluster_address: Option<ClusterAddressSpecification>,
+    pub authority_certificate: String,
+    pub authority_private_key: String,
+}
+
+impl std::fmt::Debug for BootstrapSection {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("BootstrapSection")
+            .field("cluster_name", &self.cluster_name)
+            .field("cluster_address", &self.cluster_address)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

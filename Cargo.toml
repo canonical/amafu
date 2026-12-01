@@ -21,6 +21,8 @@ amafu-storage = { path = "crates/storage" }
 amafu-guest-agent = { path = "crates/guest-agent" }
 amafu-hypervisor = { path = "crates/hypervisor" }
 amafu-installer = { path = "crates/installer" }
+amafu-authority = { path = "crates/authority" }
+amafu-installation = { path = "crates/installation" }
 amafu-token-issuer = { path = "crates/token-issuer" }
 amafu-ssh-key-pair = { path = "crates/ssh-key-pair" }
 amafu-client-tls = { path = "crates/client-tls" }

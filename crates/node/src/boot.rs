@@ -22,7 +22,6 @@ const SYSFS_BLOCK: &str = "/sys/class/block";
 pub const ESP_MOUNT: &str = "/run/amafu/esp";
 const BOOTED_SLOT_MOUNT: &str = "/run/amafu/boot/amafu";
 const KERNEL_COMMAND_LINE: &str = "/proc/cmdline";
-pub const CONFIGURATION_FILE: &str = "/run/amafu/esp/amafu/node-configuration.yaml";
 const RESOLVER_FILE: &str = "/etc/resolv.conf";
 const PARTITION_WAIT: Duration = Duration::from_secs(10);
 const PARTITION_POLL: Duration = Duration::from_millis(100);
@@ -47,6 +46,11 @@ fn write_name_resolution(resolvers: &[std::net::Ipv4Addr]) -> anyhow::Result<()>
     let lines: Vec<String> = resolvers.iter().map(|resolver| format!("nameserver {resolver}")).collect();
     std::fs::write(RESOLVER_FILE, lines.join("\n") + "\n")?;
     Ok(())
+}
+
+#[must_use]
+pub fn configuration_file() -> std::path::PathBuf {
+    EspLayout::new(ESP_MOUNT).node_configuration()
 }
 
 #[must_use]
@@ -98,7 +102,7 @@ pub async fn early_boot() -> anyhow::Result<(NodeConfiguration, ModuleLoading)> 
     expose_boot_slot(&EspLayout::new(ESP_MOUNT).slot_directory(slot), Path::new(BOOTED_SLOT_MOUNT))?;
     tracing::info!(slot = slot.letter(), "booted from slot");
     let modules = load_modules_in_background();
-    let configuration = NodeConfiguration::load(Path::new(CONFIGURATION_FILE))?;
+    let configuration = NodeConfiguration::load(&configuration_file())?;
     set_hostname(configuration.node.name.as_str())?;
     warm_guest_boot_files(&configuration);
     let data_partition = wait_for_partition(DATA_PARTITION_NAME).await?;
