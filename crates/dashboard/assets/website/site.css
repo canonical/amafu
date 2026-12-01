@@ -364,3 +364,77 @@ body.amafu-page > main {
     justify-content: flex-start;
   }
 }
+
+.landing-paths .col-6 {
+  display: flex;
+}
+
+.landing-path {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  padding: 1.5rem;
+  border: 1px solid #d9d9d9;
+  border-radius: 4px;
+}
+
+.landing-path h3 {
+  margin-bottom: 0.5rem;
+}
+
+.landing-path__tag {
+  margin-bottom: 0.25rem;
+  color: #e95420;
+  font-weight: 600;
+  font-size: 0.875rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.landing-path__visual {
+  display: block;
+  width: 100%;
+  margin-bottom: 1rem;
+  font-family: inherit;
+  font-size: 12px;
+  fill: #111;
+}
+
+.landing-path__screen {
+  border-radius: 3px;
+  background: #121214;
+}
+
+.landing-path__code {
+  margin-bottom: 1rem;
+  white-space: pre-wrap;
+}
+
+.landing-path .amafu-actions {
+  margin-top: auto;
+  margin-bottom: 0;
+}
+
+.landing-mono {
+  font-family: "Ubuntu Mono", monospace;
+  font-size: 11px;
+}
+
+.landing-small {
+  font-size: 11px;
+  fill: #666;
+}
+
+@media (max-width: 619px) {
+  .landing-paths .col-6 {
+    margin-bottom: 1.5rem;
+  }
+
+  .landing-path {
+    padding: 1rem;
+  }
+
+  .landing-path__code {
+    font-size: 0.875rem;
+  }
+}

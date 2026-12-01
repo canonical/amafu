@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>Amafu — Your own cloud, on your own servers</title>
-  <meta name="description" content="Amafu turns a few servers into one private cloud for virtual machines and containers. Each server runs Linux and one Amafu program." />
+  <title>Amafu — Your own cloud on your own servers</title>
+  <meta name="description" content="Run VMs and containers on your own servers. Install with MAAS or from a USB stick." />
   <link rel="stylesheet" href="/app.css" />
   <link rel="stylesheet" href="/site.css" />
 </head>
@@ -32,40 +32,57 @@
 <section class="landing-hero">
   <div class="row">
     <div class="col-6 landing-hero__text">
-      <h1>A private cloud that fits on a USB stick.</h1>
-      <p class="landing-lead">Amafu turns a few servers into one cloud for virtual machines and containers. Each server runs Linux and a single Amafu program, so there is very little to install, patch or break.</p>
+      <h1>Your own cloud on your own servers.</h1>
+      <p class="landing-lead">Run VMs and containers on machines that each run Linux and one program.</p>
       <p class="amafu-actions">
-        <a class="p-button--positive" href="/downloads/latest/stable/amd64/installer">Download the installer</a>
-        <a class="p-button" href="/docs#guides/install-from-usb.md">How to install</a>
+        <a class="p-button--positive" href="#install">Install</a>
+        <a class="p-button" href="/docs">Documentation</a>
       </p>
-      <p class="u-text--muted" id="latest-release">Two spare machines are enough to try it. <a href="/images">All releases</a></p>
     </div>
     <div class="col-6">
-      <a class="amafu-shot-link" href="/shots/overview.png"><img class="amafu-shot" src="/shots/overview.png" alt="The Amafu dashboard showing nodes, virtual machines, containers and storage" /></a>
+      <a class="amafu-shot-link" href="/shots/overview.png"><img class="amafu-shot" src="/shots/overview.png" alt="The Amafu dashboard" /></a>
     </div>
   </div>
 </section>
 
-<section class="landing-section">
-  <div class="row"><h2 class="col-12">Running in three steps</h2></div>
-  <div class="row landing-steps">
-    <div class="col-4">
-      <div class="landing-step__number">1</div>
-      <h3 class="p-heading--4">Boot from the stick</h3>
-      <p>Answer seven questions on the screen or over the serial console. Nothing touches the disk until you type its name.</p>
-      <img class="landing-step__image" src="/shots/installer-tour.gif" alt="The installer's screens, from the hardware checks to the first start" />
+<section class="landing-section" id="install">
+  <div class="row"><h2 class="col-12">Choose how to install</h2></div>
+  <div class="row landing-paths">
+    <div class="col-6">
+      <div class="landing-path">
+        <p class="landing-path__tag">For large clouds</p>
+        <h3>With MAAS</h3>
+        <p>MAAS deploys the machines. One command installs the cluster.</p>
+        <svg class="landing-path__visual" viewBox="0 0 340 150" role="img" aria-labelledby="maas-title">
+        <title id="maas-title">amafu install asks MAAS to deploy every machine of the cluster</title>
+        <rect x="6" y="58" width="104" height="34" rx="3" fill="#262626"/>
+        <text x="58" y="79" text-anchor="middle" fill="#ffffff" class="landing-mono">amafu install</text>
+        <line x1="110" y1="75" x2="130" y2="75" stroke="#777" stroke-width="1.5" marker-end="url(#arrow)"/>
+        <rect x="132" y="58" width="68" height="34" rx="3" fill="#f3f3f3" stroke="#cfcfcf"/>
+        <text x="166" y="79" text-anchor="middle">MAAS</text>
+        <line x1="200" y1="75" x2="220" y2="75" stroke="#777" stroke-width="1.5" marker-end="url(#arrow)"/>
+        <rect x="226" y="38" width="26" height="26" rx="3" fill="#ffffff" stroke="#e95420"/><rect x="260" y="38" width="26" height="26" rx="3" fill="#ffffff" stroke="#e95420"/><rect x="294" y="38" width="26" height="26" rx="3" fill="#ffffff" stroke="#e95420"/><rect x="226" y="72" width="26" height="26" rx="3" fill="#ffffff" stroke="#e95420"/><rect x="260" y="72" width="26" height="26" rx="3" fill="#ffffff" stroke="#e95420"/><rect x="294" y="72" width="26" height="26" rx="3" fill="#ffffff" stroke="#e95420"/><rect x="226" y="106" width="26" height="26" rx="3" fill="#ffffff" stroke="#e95420"/><rect x="260" y="106" width="26" height="26" rx="3" fill="#ffffff" stroke="#e95420"/><rect x="294" y="106" width="26" height="26" rx="3" fill="#ffffff" stroke="#e95420"/>
+        <text x="277" y="146" text-anchor="middle" class="landing-small">any number of machines</text>
+        <defs><marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L8 4 L0 8 z" fill="#777"/></marker></defs>
+      </svg>
+        <pre class="landing-path__code"><code>sudo snap install amafu
+amafu install \
+  --description cluster.yaml</code></pre>
+        <p class="amafu-actions"><a class="p-button" href="/docs#guides/install.md">MAAS install guide</a></p>
+      </div>
     </div>
-    <div class="col-4">
-      <div class="landing-step__number">2</div>
-      <h3 class="p-heading--4">Add more machines</h3>
-      <p>Every core machine shows a short join code on its console. Type it into the next machine's installer and it joins.</p>
-      <img class="landing-step__image" src="/shots/join-invitation.png" alt="A new machine accepting a join code from the cluster" />
-    </div>
-    <div class="col-4">
-      <div class="landing-step__number">3</div>
-      <h3 class="p-heading--4">Run your workloads</h3>
-      <p>Create virtual machines and containers from the dashboard, the command line or the API. They all do the same things.</p>
-      <a class="amafu-shot-link" href="/shots/vms.png"><img class="landing-step__image" src="/shots/vms.png" alt="The list of virtual machines in the dashboard" /></a>
+    <div class="col-6">
+      <div class="landing-path">
+        <p class="landing-path__tag">For testing on any machine</p>
+        <h3>From a USB stick</h3>
+        <p>Boot the stick and answer seven questions. Add machines with the join code the first one shows.</p>
+        <img class="landing-path__visual landing-path__screen" src="/shots/installer-tour.gif" alt="The installer's screens, from the checks to the first start" />
+        <p class="u-text--muted" id="latest-release">&nbsp;</p>
+        <p class="amafu-actions">
+          <a class="p-button--positive" href="/downloads/latest/stable/amd64/installer">Download the installer</a>
+          <a class="p-button" href="/docs#guides/install-from-usb.md">USB install guide</a>
+        </p>
+      </div>
     </div>
   </div>
 </section>
@@ -74,8 +91,8 @@
   <div class="row"><h2 class="col-12">Less on every machine</h2></div>
   <div class="row">
     <div class="col-5 landing-compare__text">
-      <p>A usual virtualisation host is a whole Linux install with a hypervisor, storage and network daemons, agents, and the tooling to keep all of them in step across every machine.</p>
-      <p>An Amafu machine boots a signed image that holds the kernel and one program. That program runs the VMs, the network and the storage, and it is the same on every machine.</p>
+      <p>A usual host runs a full OS and a stack of services to keep in sync.</p>
+      <p>An Amafu machine runs the kernel and one program, from a signed image.</p>
     </div>
     <div class="col-7 landing-diagrams">
       <figure>
@@ -106,36 +123,23 @@
 </section>
 
 <section class="landing-section">
-  <div class="row"><h2 class="col-12">Why it is easier to live with</h2></div>
+  <div class="row"><h2 class="col-12">Why Amafu</h2></div>
   <div class="row landing-reasons">
     <div class="col-3">
       <h3 class="p-heading--5">Upgrades you can undo</h3>
-      <p>Each machine keeps the image it ran before. If a new one does not come up healthy, it starts the old one again.</p>
+      <p>A machine that fails to start a new image goes back to the old one.</p>
     </div>
     <div class="col-3">
-      <h3 class="p-heading--5">Losing a machine is fine</h3>
-      <p>When a machine stops answering, its VMs start again on the others, and storage keeps a copy in each failure zone.</p>
+      <h3 class="p-heading--5">Machines can fail</h3>
+      <p>VMs restart on other machines. Storage keeps a copy per zone.</p>
     </div>
     <div class="col-3">
-      <h3 class="p-heading--5">Sign in your way</h3>
-      <p>Local accounts or your company's single sign-on. If the sign-on service goes down, your administrators can still get in.</p>
+      <h3 class="p-heading--5">Your sign-in</h3>
+      <p>Local accounts or single sign-on.</p>
     </div>
     <div class="col-3">
-      <h3 class="p-heading--5">Kubernetes and Juju included</h3>
-      <p>Ask for a Kubernetes cluster or a Juju controller and Amafu builds it from VMs, then keeps it running.</p>
-    </div>
-  </div>
-</section>
-
-<section class="landing-cta">
-  <div class="row">
-    <div class="col-8">
-      <h2>Try it on two machines this afternoon.</h2>
-      <p>Write the installer to a stick, boot the first machine, and open the dashboard it shows you.</p>
-    </div>
-    <div class="col-4 landing-cta__actions">
-      <a class="p-button--positive" href="/downloads/latest/stable/amd64/installer">Download the installer</a>
-      <a class="p-button" href="/docs">Read the documentation</a>
+      <h3 class="p-heading--5">Kubernetes and Juju</h3>
+      <p>Ask for a cluster. Amafu builds it from VMs.</p>
     </div>
   </div>
 </section>
