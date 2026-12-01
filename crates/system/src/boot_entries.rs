@@ -105,8 +105,10 @@ fn description_of(option: &[u8]) -> String {
 #[must_use]
 pub fn ordered_first(order: &[u8], number: u16) -> Vec<u8> {
     let mut entries: Vec<u16> = order
-        .chunks_exact(2)
-        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| u16::from_le_bytes(*pair))
         .filter(|entry| *entry != number)
         .collect();
     entries.insert(0, number);
