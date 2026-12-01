@@ -8,6 +8,7 @@ use crate::kinds::storage_placement::PlacementGroup;
 use crate::name::NodeName;
 
 const CLUSTER_WIDE_KINDS: &[&str] = &[
+    "ClusterVersion",
     "Image",
     "StorageBackend",
     "Network",

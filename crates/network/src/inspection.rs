@@ -12,7 +12,7 @@ pub struct SysfsUnderlay {
     root: PathBuf,
     interface: String,
     vlan: Option<u16>,
-    is_bonded: bool,
+    members: Option<Vec<String>>,
 }
 
 fn read_trimmed(path: &Path) -> String {
@@ -31,7 +31,10 @@ impl SysfsUnderlay {
             root: root.to_path_buf(),
             interface,
             vlan: configuration.vlan,
-            is_bonded: configuration.bond.is_some(),
+            members: configuration
+                .bond
+                .as_ref()
+                .map(|bond| bond.members.iter().map(ToString::to_string).collect()),
         }
     }
 
@@ -46,14 +49,23 @@ impl SysfsUnderlay {
     }
 
     fn bond(&self) -> Option<BondReport> {
-        if !self.is_bonded {
-            return None;
-        }
+        let expected = self.members.as_ref()?;
         let bonding = self.root.join(BOND_NAME).join("bonding");
         let mode =
             read_trimmed(&bonding.join("mode")).split_whitespace().next().unwrap_or_default().to_owned();
-        let members =
+        let mut members: Vec<BondMemberReport> =
             read_trimmed(&bonding.join("slaves")).split_whitespace().map(|name| self.member(name)).collect();
+        let missing: Vec<BondMemberReport> = expected
+            .iter()
+            .filter(|mac| !members.iter().any(|member| member.mac.eq_ignore_ascii_case(mac)))
+            .map(|mac| BondMemberReport {
+                name: format!("missing {mac}"),
+                mac: mac.clone(),
+                has_link: false,
+                speed_megabits: None,
+            })
+            .collect();
+        members.extend(missing);
         Some(BondReport { mode, members })
     }
 }
@@ -89,7 +101,7 @@ mod tests {
         configuration.interface = None;
         configuration.bond = Some(BondConfiguration {
             mode: crate::links::BondMode::ActiveBackup,
-            members: Vec::new(),
+            members: vec!["3c:ec:ef:00:00:01".parse().unwrap(), "3c:ec:ef:00:00:02".parse().unwrap()],
             hash_policy: crate::links::HashPolicy::default(),
             lacp_rate: crate::links::LacpRate::default(),
         });
@@ -98,6 +110,6 @@ mod tests {
             SysfsUnderlay::at(root.path(), &configuration, String::from("bond0.120")).report().unwrap();
         assert_eq!(report.vlan, Some(120));
         assert_eq!(report.bond.as_ref().unwrap().mode, "active-backup");
-        assert_eq!(report.members_down(), vec!["eth1"]);
+        assert_eq!(report.members_down(), vec!["eth1", "missing 3c:ec:ef:00:00:02"]);
     }
 }
