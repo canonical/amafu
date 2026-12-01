@@ -53,14 +53,21 @@ enum Command {
 }
 
 fn initialize_logging() {
-    tracing_subscriber::fmt()
-        .json()
-        .with_writer(amafu_node_inspection::JournalWriter::default)
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
-        )
-        .init();
+    use tracing_subscriber::layer::SubscriberExt;
+    use tracing_subscriber::util::SubscriberInitExt;
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
+    let journal =
+        tracing_subscriber::fmt::layer().json().with_writer(amafu_node_inspection::JournalWriter::default);
+    let console = tracing_subscriber::fmt::layer()
+        .compact()
+        .with_target(false)
+        .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stdout()))
+        .with_timer(tracing_subscriber::fmt::time::UtcTime::new(time::macros::format_description!(
+            "[hour]:[minute]:[second]"
+        )))
+        .with_writer(amafu_node_inspection::ConsoleWriter::default);
+    tracing_subscriber::registry().with(filter).with(journal).with(console).init();
 }
 
 fn runtime() -> std::io::Result<tokio::runtime::Runtime> {

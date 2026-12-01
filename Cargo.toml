@@ -101,7 +101,7 @@ flate2 = "1.1.10"
 webpki-roots = "1.0.11"
 wasmtime = { version = "50.0.1", default-features = false, features = ["anyhow", "async", "cranelift", "component-model", "parallel-compilation", "runtime", "std"] }
 wasmtime-wasi = { version = "50.0.1", default-features = false }
-time = { version = "0.3.55", features = ["serde", "formatting", "parsing"] }
+time = { version = "0.3.55", features = ["serde", "formatting", "parsing", "macros"] }
 tokio = { version = "1.54.1", features = ["rt", "rt-multi-thread", "macros", "sync", "time", "net", "io-util", "signal", "process", "fs"] }
 tokio-vsock = "0.7.3"
 tokio-tungstenite = "0.28.0"
@@ -109,7 +109,7 @@ tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring
 tower = { version = "0.5.3", features = ["util"] }
 tower-http = { version = "0.6.6", features = ["fs"] }
 tracing = "0.1.44"
-tracing-subscriber = { version = "0.3.23", features = ["json", "env-filter"] }
+tracing-subscriber = { version = "0.3.23", features = ["json", "env-filter", "time"] }
 uuid = { version = "1.29.0", features = ["v4", "serde"] }
 pulldown-cmark = "0.13.0"
 
