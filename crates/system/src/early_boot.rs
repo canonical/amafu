@@ -153,6 +153,26 @@ pub fn check_boot_partition(checker: &Path, device: &Path) -> BootPartitionCheck
     }
 }
 
+fn is_salvaged_fragment(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    bytes.len() == 12
+        && bytes[..4].eq_ignore_ascii_case(b"FSCK")
+        && bytes[4..8].iter().all(u8::is_ascii_digit)
+        && bytes[8..].eq_ignore_ascii_case(b".REC")
+}
+
+pub fn remove_salvaged_fragments(boot_partition: &Path) -> std::io::Result<u64> {
+    let mut freed = 0;
+    for entry in fs::read_dir(boot_partition)? {
+        let entry = entry?;
+        if entry.file_type()?.is_file() && entry.file_name().to_str().is_some_and(is_salvaged_fragment) {
+            freed += entry.metadata()?.len();
+            fs::remove_file(entry.path())?;
+        }
+    }
+    Ok(freed)
+}
+
 pub fn mount_boot_partition(device: &Path, target: &Path) -> Result<(), EarlyBootError> {
     create_directory(target)?;
     mount(device, target, "vfat", RESTRICTED, Some(c"fmask=0022,dmask=0022")).map_err(mount_failure(target))
@@ -184,5 +204,19 @@ mod tests {
         assert_eq!(check_outcome(Some(1), "fixed"), BootPartitionCheck::Repaired);
         assert!(matches!(check_outcome(Some(4), "bad"), BootPartitionCheck::Unrepaired { .. }));
         assert!(matches!(check_outcome(None, ""), BootPartitionCheck::Unrepaired { .. }));
+    }
+
+    #[test]
+    fn only_the_checker_s_salvaged_fragments_are_removed() {
+        let partition = tempfile::tempdir().unwrap();
+        fs::write(partition.path().join("FSCK0000.REC"), [0; 512]).unwrap();
+        fs::write(partition.path().join("fsck0001.rec"), [0; 100]).unwrap();
+        fs::write(partition.path().join("FSCKNOTE.REC"), b"kept").unwrap();
+        fs::create_dir(partition.path().join("amafu-a")).unwrap();
+        fs::write(partition.path().join("amafu-a").join("FSCK0002.REC"), b"kept").unwrap();
+        assert_eq!(remove_salvaged_fragments(partition.path()).unwrap(), 612);
+        assert!(!partition.path().join("FSCK0000.REC").exists());
+        assert!(partition.path().join("FSCKNOTE.REC").exists());
+        assert!(partition.path().join("amafu-a").join("FSCK0002.REC").exists());
     }
 }

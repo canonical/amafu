@@ -6,7 +6,7 @@ use amafu_boot_slots::layout::booted_slot;
 use amafu_system::boot_media::{BOOT_PARTITION_NAME, DATA_PARTITION_NAME, find_partition};
 use amafu_system::early_boot::{
     BOOT_PARTITION_CHECKER, BootPartitionCheck, check_boot_partition, expose_boot_slot, mount_boot_partition,
-    mount_data_partition, set_hostname,
+    mount_data_partition, remove_salvaged_fragments, set_hostname,
 };
 use amafu_system::files::read_into_page_cache;
 use amafu_system::modules::load_listed_modules;
@@ -104,6 +104,13 @@ pub async fn early_boot() -> anyhow::Result<(NodeConfiguration, ModuleLoading)> 
         }
     }
     mount_boot_partition(&boot_partition, Path::new(ESP_MOUNT))?;
+    match remove_salvaged_fragments(Path::new(ESP_MOUNT)) {
+        Ok(0) => {}
+        Ok(freed) => tracing::warn!(freed, "removed the fragments the boot partition check salvaged"),
+        Err(error) => {
+            tracing::warn!(%error, "the fragments the boot partition check salvaged cannot be removed");
+        }
+    }
     let slot = booted_slot(&std::fs::read_to_string(KERNEL_COMMAND_LINE)?);
     expose_boot_slot(&EspLayout::new(ESP_MOUNT).slot_directory(slot), Path::new(BOOTED_SLOT_MOUNT))?;
     tracing::info!(slot = slot.letter(), "booted from slot");
