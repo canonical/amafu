@@ -15,7 +15,36 @@ It:
 5. uploads `node-image.tar`, `node-image.json` and `amafu-installer.img` to the website machine, and checks that the
    website lists the release and serves its installer.
 
-The files stay in `dist/<version>/` with their `SHA256SUMS`.
+The files stay in `dist/<version>/` with their `SHA256SUMS`. A stable release then tags its commit `v<version>`;
+push the tag with `git push origin v<version>`.
+
+## The snap
+
+The `amafu` command reaches operators as a snap. Add `--snap-channel` to build it from the release commit and publish
+it in the same run:
+
+```sh
+scripts/release.sh --host ubuntu@amafu.org --snap-channel latest/stable
+```
+
+The snap takes the release's version and the stable grade from the `v<version>` tag. Without a tag, for example on
+the edge track, it is named `<cargo version>+git<commit>` with the devel grade, which the Snap Store accepts only on
+the edge and beta channels. `--snap` alone builds the snap into `dist/<version>/` without uploading it.
+
+Snapcraft builds in an LXD instance. Inside a container where LXD cannot nest, build on the machine itself with
+`SNAPCRAFT_BUILD_ENVIRONMENT=host`, which needs `sudo`.
+
+Before the first upload, log in and register the name once:
+
+```sh
+sudo snap install snapcraft --classic
+snapcraft login
+snapcraft register amafu
+```
+
+On a machine without a browser, export a login made elsewhere:
+`snapcraft export-login --snaps amafu --channels latest/stable,latest/edge credentials` and set
+`SNAPCRAFT_STORE_CREDENTIALS="$(cat credentials)"`.
 
 ## Before the first release
 
@@ -39,7 +68,9 @@ The website machine needs the `amafu-website` service (`scripts/install-website-
 | `--track edge` | publish a test build named after the commit, listed under edge |
 | `--version 26.12.3` | choose the version instead of the next one |
 | `--no-upload` | build and sign into `dist/` without publishing |
-| `--allow-dirty` | release uncommitted changes |
+| `--allow-dirty` | release uncommitted changes (not with `--snap`) |
+| `--snap` | also build the `amafu` snap |
+| `--snap-channel latest/stable` | also upload the snap and release it on that channel |
 | `--key`, `--base-url` | another key, or another website address |
 
 `JOBS` sets how many compiler jobs the build uses (2 by default).
