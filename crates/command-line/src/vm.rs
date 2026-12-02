@@ -166,6 +166,8 @@ pub enum VmCommand {
         #[arg(long, value_name = "SECONDS", default_value = DEFAULT_WAIT)]
         timeout: u64,
     },
+    #[command(subcommand, about = "Add or remove the security groups of a virtual machine's interfaces")]
+    SecurityGroup(VmSecurityGroupCommand),
     #[command(about = "Delete a virtual machine")]
     Delete {
         name: String,
@@ -174,6 +176,92 @@ pub enum VmCommand {
         #[arg(long, value_name = "SECONDS", default_value = DEFAULT_WAIT)]
         timeout: u64,
     },
+}
+
+#[derive(Subcommand)]
+pub enum VmSecurityGroupCommand {
+    #[command(about = "Add security groups to a virtual machine; its traffic follows them without a restart")]
+    Add {
+        name: String,
+        #[arg(required = true, value_name = "GROUP")]
+        groups: Vec<ObjectName>,
+        #[arg(long, value_name = "NETWORK", help = "Only change the interfaces on this network")]
+        network: Option<ObjectName>,
+    },
+    #[command(
+        about = "Remove security groups from a virtual machine; its traffic follows them without a restart"
+    )]
+    Remove {
+        name: String,
+        #[arg(required = true, value_name = "GROUP")]
+        groups: Vec<ObjectName>,
+        #[arg(long, value_name = "NETWORK", help = "Only change the interfaces on this network")]
+        network: Option<ObjectName>,
+    },
+}
+
+fn regroup(
+    interfaces: &mut [NetworkInterfaceSpecification],
+    network: Option<&ObjectName>,
+    change: impl Fn(&mut Vec<ObjectName>),
+) -> anyhow::Result<()> {
+    let mut chosen = interfaces
+        .iter_mut()
+        .filter(|interface| network.is_none_or(|network| &interface.network == network))
+        .peekable();
+    if chosen.peek().is_none() {
+        match network {
+            Some(network) => bail!("the virtual machine has no interface on the network {network}"),
+            None => bail!("the virtual machine has no network interface"),
+        }
+    }
+    for interface in chosen {
+        change(&mut interface.security_groups);
+    }
+    Ok(())
+}
+
+async fn change_security_groups(
+    client: &ApiClient,
+    command: VmSecurityGroupCommand,
+    format: OutputFormat,
+) -> anyhow::Result<()> {
+    let (name, groups, network, adding) = match command {
+        VmSecurityGroupCommand::Add { name, groups, network } => (name, groups, network, true),
+        VmSecurityGroupCommand::Remove { name, groups, network } => (name, groups, network, false),
+    };
+    let vm = client.get::<Vm>(&name).await?;
+    let mut specification = vm.specification.clone();
+    regroup(&mut specification.network_interfaces, network.as_ref(), |current| {
+        if adding {
+            for group in &groups {
+                if !current.contains(group) {
+                    current.push(group.clone());
+                }
+            }
+        } else {
+            current.retain(|group| !groups.contains(group));
+        }
+    })?;
+    let updated = if specification == vm.specification {
+        vm
+    } else {
+        client.update::<Vm>(&name, &specification, Some(vm.metadata.generation)).await?
+    };
+    print_security_groups(&updated, format)
+}
+
+fn print_security_groups(vm: &Object<Vm>, format: OutputFormat) -> anyhow::Result<()> {
+    if format != OutputFormat::Table {
+        return print_structured(vm, format);
+    }
+    let mut table = Table::new(vec!["INTERFACE", "NETWORK", "SECURITY GROUPS"]);
+    for (index, interface) in vm.specification.network_interfaces.iter().enumerate() {
+        let groups: Vec<String> = interface.security_groups.iter().map(ToString::to_string).collect();
+        table.add(vec![index.to_string(), interface.network.to_string(), groups.join(",")]);
+    }
+    crate::output::emit(&table.render())?;
+    Ok(())
 }
 
 fn phase_name(phase: VmPhase) -> String {
@@ -347,6 +435,7 @@ pub async fn run(client: &ApiClient, command: VmCommand, format: OutputFormat) -
             let wait = wait.then(|| std::time::Duration::from_secs(timeout));
             crate::operation::migrate(client, &name, to, wait, format).await
         }
+        VmCommand::SecurityGroup(command) => change_security_groups(client, command, format).await,
         VmCommand::Delete { name, wait, timeout } => {
             let deleting = client.delete::<Vm>(&name).await?;
             if wait {
@@ -365,6 +454,34 @@ mod tests {
 
     fn refused(status: u16) -> anyhow::Error {
         ClientError::UnexpectedStatus { status, body: String::new() }.into()
+    }
+
+    fn interface(network: &str, groups: &[&str]) -> NetworkInterfaceSpecification {
+        NetworkInterfaceSpecification {
+            network: ObjectName::new(network).unwrap(),
+            security_groups: groups.iter().map(|group| ObjectName::new(*group).unwrap()).collect(),
+            address: None,
+            guests: 0,
+        }
+    }
+
+    #[test]
+    fn groups_change_only_on_the_chosen_network() {
+        let mut interfaces = vec![interface("public", &["ssh"]), interface("private", &[])];
+        let web = ObjectName::new("web").unwrap();
+        regroup(&mut interfaces, Some(&ObjectName::new("private").unwrap()), |groups| {
+            groups.push(web.clone());
+        })
+        .unwrap();
+        assert_eq!(interfaces, vec![interface("public", &["ssh"]), interface("private", &["web"])]);
+        regroup(&mut interfaces, None, |groups| groups.retain(|group| group.as_str() != "ssh")).unwrap();
+        assert_eq!(interfaces, vec![interface("public", &[]), interface("private", &["web"])]);
+    }
+
+    #[test]
+    fn a_network_without_interfaces_is_refused() {
+        let mut interfaces = vec![interface("public", &[])];
+        assert!(regroup(&mut interfaces, Some(&ObjectName::new("other").unwrap()), |_| {}).is_err());
     }
 
     #[test]
