@@ -257,12 +257,22 @@ impl Validate for VmSpecification {
         error.check(self.boot == previous.boot, "specification.boot", "cannot change");
         error.check(self.volumes == previous.volumes, "specification.volumes", "cannot change");
         error.check(
-            self.network_interfaces == previous.network_interfaces,
+            without_security_groups(&self.network_interfaces)
+                == without_security_groups(&previous.network_interfaces),
             "specification.network_interfaces",
-            "cannot change",
+            "cannot change, except for their security groups",
         );
         error.into_result()
     }
+}
+
+fn without_security_groups(
+    interfaces: &[NetworkInterfaceSpecification],
+) -> Vec<NetworkInterfaceSpecification> {
+    interfaces
+        .iter()
+        .map(|interface| NetworkInterfaceSpecification { security_groups: Vec::new(), ..interface.clone() })
+        .collect()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -455,6 +465,26 @@ mod tests {
             address: None,
         });
         assert!(rewired.validate_update(&previous).is_err());
+    }
+
+    #[test]
+    fn an_interface_can_change_its_security_groups_but_not_its_network() {
+        let mut previous = VmSpecification::small();
+        previous.network_interfaces.push(NetworkInterfaceSpecification {
+            guests: 0,
+            network: name("default"),
+            security_groups: vec![name("ssh")],
+            address: None,
+        });
+        let mut regrouped = previous.clone();
+        regrouped.network_interfaces[0].security_groups = vec![name("ssh"), name("web")];
+        assert_eq!(regrouped.validate_update(&previous), Ok(()));
+        let mut ungrouped = previous.clone();
+        ungrouped.network_interfaces[0].security_groups.clear();
+        assert_eq!(ungrouped.validate_update(&previous), Ok(()));
+        let mut moved = regrouped.clone();
+        moved.network_interfaces[0].network = name("other");
+        assert!(moved.validate_update(&previous).is_err());
     }
 
     #[test]
