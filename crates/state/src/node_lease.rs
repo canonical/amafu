@@ -27,7 +27,7 @@ impl LeaseFencedStore {
         self.lease
             .epoch_valid_at(self.clock.now())
             .map(|epoch| node_fence(&self.node, epoch))
-            .ok_or_else(|| StoreError::Refused(String::from("the node holds no valid lease")))
+            .ok_or_else(|| StoreError::Unavailable(String::from("the node holds no valid lease yet")))
     }
 }
 
