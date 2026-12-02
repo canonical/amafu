@@ -15,6 +15,8 @@ DOCS_DIR=""
 DEPLOY_WEBSITE=0
 UPLOAD=1
 ALLOW_DIRTY=0
+SNAP=0
+SNAP_CHANNEL=""
 JOBS="${JOBS:-2}"
 TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target/release-build}"
 
@@ -34,11 +36,19 @@ usage: scripts/release.sh --host USER@HOST [options]
   --website              also deploy the website itself and sync docs/
   --no-upload            build and sign into dist/ only
   --allow-dirty          release uncommitted changes
+  --snap                 also build the amafu command's snap from the release commit
+  --snap-channel CHANNEL also upload the snap to the Snap Store and release it on CHANNEL
+                         (latest/stable, latest/candidate, latest/beta or latest/edge)
   -h, --help             show this help
 
 Make a signing key once with:
   amafu release create-key --private-key $KEY
 Clusters and sticks trust the public half, which this script prints.
+
+A stable release tags its commit v<version> once the website has it; the snap takes
+that version. Snaps build in LXD; in a container without nested LXD, set
+SNAPCRAFT_BUILD_ENVIRONMENT=host to build on the machine itself (uses sudo). Uploading
+needs a Snapcraft login: snapcraft login, or SNAPCRAFT_STORE_CREDENTIALS.
 USAGE
 }
 
@@ -57,6 +67,8 @@ while [[ $# -gt 0 ]]; do
     --website) DEPLOY_WEBSITE=1; shift ;;
     --no-upload) UPLOAD=0; shift ;;
     --allow-dirty) ALLOW_DIRTY=1; shift ;;
+    --snap) SNAP=1; shift ;;
+    --snap-channel) SNAP=1; SNAP_CHANNEL="$2"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) usage >&2; exit 2 ;;
   esac
@@ -70,6 +82,16 @@ fi
 for tool in cargo sgdisk mformat mcopy python3 curl rsync ssh; do
   command -v "$tool" >/dev/null || die "$tool is missing"
 done
+if ((SNAP)); then
+  command -v snapcraft >/dev/null || die "snapcraft is missing; install it with: sudo snap install snapcraft --classic"
+  ((ALLOW_DIRTY == 0)) || die "a snap is built from the committed HEAD, so it cannot include uncommitted changes"
+  if [[ "$TRACK" == "edge" && -n "$SNAP_CHANNEL" && "$SNAP_CHANNEL" != *edge* && "$SNAP_CHANNEL" != *beta* ]]; then
+    die "an edge build is not tagged, so its snap can only go to an edge or beta channel"
+  fi
+  if [[ -n "$SNAP_CHANNEL" ]]; then
+    snapcraft whoami >/dev/null 2>&1 || die "not logged in to the Snap Store; run snapcraft login or export SNAPCRAFT_STORE_CREDENTIALS"
+  fi
+fi
 
 remote() { ssh -o BatchMode=yes "$HOST" "$@"; }
 
@@ -157,6 +179,38 @@ deploy_website() {
   fi
 }
 
+tag_release() {
+  local tag="v$VERSION" existing
+  existing="$(git -C "$ROOT" rev-parse -q --verify "refs/tags/$tag^{commit}" || true)"
+  if [[ -z "$existing" ]]; then
+    git -C "$ROOT" tag "$tag" HEAD
+    say "tagged $(git -C "$ROOT" rev-parse --short HEAD) as $tag; push it with: git push origin $tag"
+  elif [[ "$existing" != "$(git -C "$ROOT" rev-parse HEAD)" ]]; then
+    die "the tag $tag already names another commit"
+  fi
+}
+
+build_snap() {
+  local release="$1" built
+  say "building the snap"
+  rm -f "$ROOT"/amafu_*.snap
+  if [[ "${SNAPCRAFT_BUILD_ENVIRONMENT:-}" == "host" ]]; then
+    (cd "$ROOT" && sudo env SNAPCRAFT_BUILD_ENVIRONMENT=host CRAFT_PARALLEL_BUILD_COUNT="$JOBS" \
+      nice -n 19 snapcraft pack --platform "$ARCH")
+    sudo chown "$(id -u):$(id -g)" "$ROOT"/amafu_*.snap
+  else
+    (cd "$ROOT" && CRAFT_PARALLEL_BUILD_COUNT="$JOBS" snapcraft pack --platform "$ARCH")
+  fi
+  built="$(ls "$ROOT"/amafu_*_"$ARCH".snap)"
+  mkdir -p "$release"
+  mv "$built" "$release/"
+  SNAP_FILE="$release/$(basename "$built")"
+  if [[ -n "$SNAP_CHANNEL" ]]; then
+    say "uploading $(basename "$SNAP_FILE") to the Snap Store, released on $SNAP_CHANNEL"
+    snapcraft upload --release="$SNAP_CHANNEL" "$SNAP_FILE"
+  fi
+}
+
 verify() {
   say "checking $BASE_URL"
   local listed
@@ -191,12 +245,22 @@ main() {
   if ((UPLOAD)); then
     upload "$release"
     verify
+    if [[ "$TRACK" == "stable" ]]; then
+      tag_release
+    fi
+  fi
+  SNAP_FILE=""
+  if ((SNAP)); then
+    build_snap "$release"
   fi
   say "done: $VERSION"
   echo "  installer  $BASE_URL/downloads/$TRACK/$VERSION/$ARCH/installer"
   echo "  manifest   $BASE_URL/downloads/$TRACK/$VERSION/$ARCH/manifest"
   echo "  trusted key $(cat "$release/image-keys")"
   echo "  files      $release"
+  if [[ -n "$SNAP_FILE" ]]; then
+    echo "  snap       $SNAP_FILE${SNAP_CHANNEL:+ (released on $SNAP_CHANNEL)}"
+  fi
 }
 
 main
