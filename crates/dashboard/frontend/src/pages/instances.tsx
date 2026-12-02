@@ -6,6 +6,7 @@ import type { FloatingIp, Node, PowerState, Vm, VmReference } from "../cluster/k
 import { useCollection } from "../cluster/live";
 import { startMigration } from "../cluster/operations";
 import { projectScope } from "../cluster/scopes";
+import ChipSelect from "../components/ChipSelect";
 import Command from "../components/Command";
 import IconAction from "../components/IconAction";
 import Panel from "../components/Panel";
@@ -14,6 +15,7 @@ import Status from "../components/Status";
 import { useSubmission } from "../components/submission";
 import { mebibytes, sentence } from "../format";
 import { useProject } from "../session";
+import { useSecurityGroupChoices } from "./attachments";
 
 export function useVms(): ReturnType<typeof useCollection<Vm>> {
   const project = useProject();
@@ -180,6 +182,64 @@ export function DetailList({ rows }: { rows: DetailRow[] }) {
   );
 }
 
+function sameGroups(left: string[], right: string[]): boolean {
+  return left.length === right.length && left.every((group, index) => group === right[index]);
+}
+
+export function SecurityGroupsEditor({ vm }: { vm: Vm }) {
+  const project = useProject();
+  const choices = useSecurityGroupChoices();
+  const interfaces = vm.specification.network_interfaces ?? [];
+  const saved = interfaces.map((nic) => nic.security_groups ?? []);
+  const [draft, setDraft] = useState<string[][]>(saved);
+  const { isBusy, problem, submit } = useSubmission();
+  if (interfaces.length === 0) {
+    return <p className="u-text--muted">This instance has no network interface.</p>;
+  }
+  const isChanged = draft.some((groups, index) => !sameGroups(groups, saved[index] ?? []));
+  const save = () =>
+    submit(() =>
+      update(
+        vmScope(project),
+        vm.metadata.name,
+        {
+          ...vm.specification,
+          network_interfaces: interfaces.map((nic, index) => ({ ...nic, security_groups: draft[index] ?? [] })),
+        },
+        vm.metadata.generation,
+      ),
+    );
+  const added = [...new Set(draft.flat())].filter((group) => !saved.flat().includes(group));
+  const removed = [...new Set(saved.flat())].filter((group) => !draft.flat().includes(group));
+  return (
+    <>
+      {problem && (
+        <Notification severity="negative" title="Not saved">
+          {problem}
+        </Notification>
+      )}
+      {interfaces.map((nic, index) => (
+        <ChipSelect
+          key={`${index}-${nic.network}`}
+          id={`security-groups-${index}`}
+          label={interfaces.length > 1 ? `Interface ${index} on ${nic.network}` : `Interface on ${nic.network}`}
+          choices={choices}
+          selected={draft[index] ?? []}
+          onChange={(groups) => setDraft(draft.map((current, position) => (position === index ? groups : current)))}
+          placeholder="Search security groups"
+          emptyMessage="No security groups in this project yet"
+        />
+      ))}
+      <p className="u-text--muted">Traffic follows the new groups within seconds; the instance keeps running.</p>
+      <Button type="button" appearance="positive" disabled={!isChanged || isBusy} onClick={() => void save()}>
+        Save security groups
+      </Button>
+      {added.length > 0 && <Command words={["amafu", "vm", "security-group", "add", vm.metadata.name, ...added]} />}
+      {removed.length > 0 && <Command words={["amafu", "vm", "security-group", "remove", vm.metadata.name, ...removed]} />}
+    </>
+  );
+}
+
 interface InstanceDetailProps {
   vm: Vm;
   floatingAddresses: string[];
@@ -233,6 +293,10 @@ export function InstanceDetail({ vm, floatingAddresses, onClose }: InstanceDetai
                 ]}
               />
             ),
+          },
+          {
+            label: "Security groups",
+            content: <SecurityGroupsEditor key={`${vm.metadata.name}-${vm.metadata.generation}`} vm={vm} />,
           },
           {
             label: "Placement",
