@@ -13,6 +13,7 @@ use amafu_domain::kinds::kubernetes_cluster::{
 use amafu_domain::kinds::network::Network;
 use amafu_domain::kinds::node::{Node, NodeSpecification};
 use amafu_domain::kinds::operation::OperationStatus;
+use amafu_domain::kinds::security_group::SecurityGroup;
 use amafu_domain::kinds::ssh_key::{SshKey, SshKeyGroup, SshKeyGroupSpecification};
 use amafu_domain::kinds::user::{User, UserSpecification};
 use amafu_domain::kinds::vm::{Vm, VmSpecification};
@@ -146,7 +147,10 @@ impl StoreAdmission<'_> {
         let missing = match reference.kind.as_str() {
             kind if kind == Vm::KIND => {
                 let vm = decode::<VmSpecification>(specification)?;
-                ssh_key_admission::missing_reference(self.store, project, &vm.ssh_keys).await?
+                match ssh_key_admission::missing_reference(self.store, project, &vm.ssh_keys).await? {
+                    Some(missing) => Some(missing),
+                    None => self.unusable_security_group(reference, &vm).await?,
+                }
             }
             kind if kind == SshKeyGroup::KIND => {
                 let group = decode::<SshKeyGroupSpecification>(specification)?;
@@ -155,6 +159,44 @@ impl StoreAdmission<'_> {
             _ => None,
         };
         missing.map_or(Ok(()), |missing| Err(Refusal::Unready(missing)))
+    }
+
+    async fn unusable_security_group(
+        &self,
+        vm_reference: &ObjectReference,
+        vm: &VmSpecification,
+    ) -> Result<Option<String>, ObjectStoreError> {
+        let stored = get::<Vm>(self.store, vm_reference, Consistency::Linearizable).await?;
+        let kept: Vec<&ObjectName> = stored
+            .as_ref()
+            .map(|stored| {
+                stored
+                    .specification
+                    .network_interfaces
+                    .iter()
+                    .flat_map(|interface| &interface.security_groups)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut names: Vec<&ObjectName> = vm
+            .network_interfaces
+            .iter()
+            .flat_map(|interface| &interface.security_groups)
+            .filter(|name| !kept.contains(name))
+            .collect();
+        names.sort();
+        names.dedup();
+        for name in names {
+            let reference = ObjectReference::of::<SecurityGroup>(vm_reference.project.clone(), name.clone());
+            match get::<SecurityGroup>(self.store, &reference, Consistency::Linearizable).await? {
+                None => return Ok(Some(format!("there is no security group {name} in this project"))),
+                Some(group) if group.metadata.is_deleting => {
+                    return Ok(Some(format!("the security group {name} is being deleted")));
+                }
+                Some(_) => {}
+            }
+        }
+        Ok(None)
     }
 
     pub async fn on_delete(&self, reference: &ObjectReference) -> Result<(), Refusal> {
