@@ -72,7 +72,7 @@ const ESSENTIAL_MOUNTS: &[Mount] = &[
         file_system: "cgroup2",
         flags: RESTRICTED,
         data: None,
-        is_optional: false,
+        is_optional: true,
     },
     Mount {
         source: "efivarfs",
