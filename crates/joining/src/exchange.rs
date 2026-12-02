@@ -49,7 +49,8 @@ impl SharedKey {
         let master = hmac::Key::new(hmac::HMAC_SHA256, secret);
         let confirming_bytes = hmac::sign(&master, b"amafu-join/1:confirm");
         let sealing_bytes = hmac::sign(&master, SEALING_LABEL);
-        let unbound = UnboundKey::new(&AES_256_GCM, sealing_bytes.as_ref()).map_err(|_| JoinError::Malformed)?;
+        let unbound =
+            UnboundKey::new(&AES_256_GCM, sealing_bytes.as_ref()).map_err(|_| JoinError::Malformed)?;
         Ok(Self {
             confirming: hmac::Key::new(hmac::HMAC_SHA256, confirming_bytes.as_ref()),
             sealing: LessSafeKey::new(unbound),
@@ -71,7 +72,11 @@ impl SharedKey {
         SystemRandom::new().fill(&mut nonce).map_err(|_| JoinError::Randomness)?;
         let mut sealed = plaintext.to_vec();
         self.sealing
-            .seal_in_place_append_tag(Nonce::assume_unique_for_key(nonce), Aad::from(SEALING_DATA), &mut sealed)
+            .seal_in_place_append_tag(
+                Nonce::assume_unique_for_key(nonce),
+                Aad::from(SEALING_DATA),
+                &mut sealed,
+            )
             .map_err(|_| JoinError::Unsealable)?;
         Ok(STANDARD.encode([nonce.as_slice(), &sealed].concat()))
     }
