@@ -54,6 +54,19 @@ fn write_failure(error: impl std::fmt::Display) -> BootSlotError {
     BootSlotError::Write(error.to_string())
 }
 
+fn error_chain<'error>(
+    error: &'error (dyn std::error::Error + 'static),
+) -> impl Iterator<Item = &'error (dyn std::error::Error + 'static)> {
+    std::iter::successors(Some(error), |error| error.source())
+}
+
+fn unpack_failure(error: &io::Error) -> BootSlotError {
+    let description = error_chain(error).map(ToString::to_string).collect::<Vec<_>>().join(": ");
+    let is_storage = error_chain(error)
+        .any(|cause| cause.downcast_ref::<io::Error>().is_some_and(|cause| cause.raw_os_error().is_some()));
+    if is_storage { BootSlotError::Write(description) } else { BootSlotError::Mismatch(description) }
+}
+
 fn read_manifest(path: &Path) -> Option<NodeImage> {
     serde_json::from_slice(&std::fs::read(path).ok()?).ok()
 }
@@ -139,7 +152,7 @@ fn install_bundle(
             std::fs::remove_dir_all(stale).map_err(write_failure)?;
         }
     }
-    let files = extract(bundle, &incoming).map_err(|error| BootSlotError::Mismatch(error.to_string()))?;
+    let files = extract(bundle, &incoming).map_err(|error| unpack_failure(&error))?;
     std::fs::rename(&incoming, &directory).map_err(write_failure)?;
     let manifest = serde_json::to_vec_pretty(image).map_err(write_failure)?;
     write_durably(&layout.manifest(slot), &manifest).map_err(write_failure)?;
@@ -277,5 +290,41 @@ mod boot_loader_tests {
         assert!(refresh_boot_loader_configuration(&layout, BootSlot::Second).unwrap());
         assert_eq!(std::fs::read_to_string(layout.boot_loader_configuration()).unwrap(), "new");
         assert!(!refresh_boot_loader_configuration(&layout, BootSlot::Second).unwrap());
+    }
+}
+
+#[cfg(test)]
+mod unpack_tests {
+    use super::*;
+
+    #[derive(Debug)]
+    struct Wrapped(io::Error);
+
+    impl std::fmt::Display for Wrapped {
+        fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("failed to unpack")
+        }
+    }
+
+    impl std::error::Error for Wrapped {
+        fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+            Some(&self.0)
+        }
+    }
+
+    #[test]
+    fn a_full_boot_partition_is_a_write_failure_with_its_cause() {
+        let full = io::Error::from_raw_os_error(28);
+        let wrapped = io::Error::new(full.kind(), Wrapped(full));
+        let BootSlotError::Write(description) = unpack_failure(&wrapped) else {
+            panic!("a full partition was taken for a bad image");
+        };
+        assert!(description.starts_with("failed to unpack: "), "{description}");
+        assert!(description.contains("No space left on device"), "{description}");
+    }
+
+    #[test]
+    fn a_malformed_bundle_is_still_a_mismatch() {
+        assert!(matches!(unpack_failure(&io::Error::other("not a tar")), BootSlotError::Mismatch(_)));
     }
 }
