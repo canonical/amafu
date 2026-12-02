@@ -19,8 +19,8 @@ use amafu_scenario::{
 use futures::FutureExt;
 
 use crate::support::{
-    CONTAINER_START_BUDGET, START_TIMEOUT, VM_START_BUDGET, busybox, console_shows, delete_and_wait, name,
-    ready_image, started_within_budget,
+    CONTAINER_START_BUDGET, GUEST_TIMEOUT, START_TIMEOUT, VM_START_BUDGET, busybox, console_shows,
+    delete_and_wait, name, ready_image, started_within_budget,
 };
 
 pub const ADDRESSES_ARE_DISTINCT: ScenarioDefinition = ScenarioDefinition {
@@ -35,6 +35,13 @@ pub const SECURITY_GROUPS_DECIDE: ScenarioDefinition = ScenarioDefinition {
     levels: &[Level::VirtualLab],
     node_count: 1,
     run: |cluster| security_groups_decide_who_connects(cluster).boxed_local(),
+};
+
+pub const SECURITY_GROUPS_CHANGE_ON_RUNNING_VMS: ScenarioDefinition = ScenarioDefinition {
+    name: "security groups added to or removed from a running guest decide its traffic without a restart",
+    levels: &[Level::VirtualLab],
+    node_count: 1,
+    run: |cluster| running_guests_change_security_groups(cluster).boxed_local(),
 };
 
 const VM_NAMES: [&str; 3] = ["addressed-1", "addressed-2", "addressed-3"];
@@ -175,6 +182,79 @@ async fn security_groups_decide_who_connects(cluster: &dyn Cluster) -> ScenarioR
         })?;
     }
     for vm_name in ["allowed-client", "refused-client", "forging-client", "guarded-server"] {
+        delete_and_wait::<Vm>(&member, cluster, vm_name).await?;
+    }
+    for group in ["servers", "clients"] {
+        delete_and_wait::<SecurityGroup>(&member, cluster, group).await?;
+    }
+    delete_and_wait::<Network>(&member, cluster, "guarded").await?;
+    delete_and_wait::<Image>(&member, cluster, "busybox-network").await
+}
+
+const PROBE_RESULTS: usize = 3;
+
+fn repeated_probe_script() -> String {
+    format!(
+        "sleep 2; while true; do if wget -q -T 2 -O - http://guarded-server:{SERVER_PORT}/ | grep -q served; then echo PROBE-REACHED; else echo PROBE-BLOCKED; fi; sleep 1; done"
+    )
+}
+
+async fn latest_probes(cluster: &dyn Cluster, vm: &Object<Vm>) -> Result<Vec<String>, ScenarioError> {
+    let console = crate::support::instance(cluster, vm.id()).await?.console;
+    let probes: Vec<String> =
+        console.lines().map(str::trim).filter(|line| line.starts_with("PROBE-")).map(str::to_owned).collect();
+    Ok(probes.into_iter().rev().take(PROBE_RESULTS).collect())
+}
+
+async fn probes_settle_on(cluster: &dyn Cluster, vm: &Object<Vm>, outcome: &str) -> ScenarioResult {
+    eventually(cluster, GUEST_TIMEOUT, &format!("the client's last probes are {outcome}"), async || {
+        let probes = latest_probes(cluster, vm).await?;
+        Ok(probes.len() == PROBE_RESULTS && probes.iter().all(|probe| probe == outcome))
+    })
+    .await
+}
+
+async fn set_groups(member: &ApiClient, vm_name: &str, groups: &[&str]) -> ScenarioResult {
+    let vm = member.get::<Vm>(vm_name).await?;
+    let mut specification = vm.specification.clone();
+    for interface in &mut specification.network_interfaces {
+        interface.security_groups = groups.iter().map(|group| name(group)).collect::<Result<_, _>>()?;
+    }
+    member.update::<Vm>(vm_name, &specification, Some(vm.metadata.generation)).await?;
+    Ok(())
+}
+
+async fn running_guests_change_security_groups(cluster: &dyn Cluster) -> ScenarioResult {
+    let member = client(cluster, Role::Member).await;
+    ready_image(&member, cluster, "busybox-network", busybox()?).await?;
+    ready_network(&member, cluster, "guarded", "10.81.0.0/24").await?;
+    let server_rules = SecurityGroupSpecification { rules: vec![ingress_from_group("clients")?] };
+    member.create::<SecurityGroup>(&name("servers")?, &server_rules).await?;
+    member.create::<SecurityGroup>(&name("clients")?, &SecurityGroupSpecification::default()).await?;
+    let server_script =
+        format!("mkdir -p /www && echo served > /www/index.html && httpd -f -p {SERVER_PORT} -h /www");
+    container_on(&member, "guarded-server", &["servers"], server_script).await?;
+    started_within_budget(&member, cluster, "guarded-server", CONTAINER_START_BUDGET).await?;
+    let probe = container_on(&member, "probing-client", &[], repeated_probe_script()).await?;
+    started_within_budget(&member, cluster, "probing-client", CONTAINER_START_BUDGET).await?;
+    probes_settle_on(cluster, &probe, "PROBE-BLOCKED").await?;
+    set_groups(&member, "probing-client", &["clients"]).await?;
+    probes_settle_on(cluster, &probe, "PROBE-REACHED").await?;
+    set_groups(&member, "guarded-server", &[]).await?;
+    probes_settle_on(cluster, &probe, "PROBE-BLOCKED").await?;
+    set_groups(&member, "guarded-server", &["servers"]).await?;
+    probes_settle_on(cluster, &probe, "PROBE-REACHED").await?;
+    let unknown = member.get::<Vm>("probing-client").await?;
+    let mut specification = unknown.specification.clone();
+    specification.network_interfaces[0].security_groups = vec![name("no-such-group")?];
+    ensure(
+        member
+            .update::<Vm>("probing-client", &specification, Some(unknown.metadata.generation))
+            .await
+            .is_err(),
+        || String::from("a VM was given a security group that does not exist"),
+    )?;
+    for vm_name in ["probing-client", "guarded-server"] {
         delete_and_wait::<Vm>(&member, cluster, vm_name).await?;
     }
     for group in ["servers", "clients"] {

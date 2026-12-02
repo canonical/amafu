@@ -31,6 +31,7 @@ pub fn all() -> Vec<ScenarioDefinition> {
         storage::BLOCK_VOLUMES_FOLLOW_THEIR_VM,
         networking::ADDRESSES_ARE_DISTINCT,
         networking::SECURITY_GROUPS_DECIDE,
+        networking::SECURITY_GROUPS_CHANGE_ON_RUNNING_VMS,
         sandbox::HOSTILE_GUEST_IS_CONFINED,
         placement::ANTI_AFFINITY_SPREADS_VMS,
         placement::CORDONED_NODE_IS_AVOIDED,
